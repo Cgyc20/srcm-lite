@@ -1,0 +1,79 @@
+"""The method's claims, checked on small hand-built states."""
+import numpy as np
+import pytest
+
+from srcm_lite.domain import Domain
+from srcm_lite.hybrid import HybridEngine
+from srcm_lite.pde import reaction_terms
+
+
+def engine(K=4, P=4, cleaned=True, theta=(25.0, 35.0)):
+    d = Domain(L=float(K), K=K, P=P)  # h = 1, dx = 1/P
+    f = reaction_terms(lambda U, r: (np.zeros_like(U),), 1)
+    return HybridEngine(d, ["U"], np.array([0.1]), [], {}, f, [theta[0]], [theta[1]], [1.0],
+                        np.array([cleaned]))
+
+
+def moments(e, X, v):
+    """Mass and first moment of particles + PDE + balance (particles and balance at x_k)."""
+    d = e.d
+    xk, xj = d.x_compartments, d.x_cells
+    mass = X.sum() + v.sum() * d.dx + e.balance.sum()
+    mu = (X[0] * xk).sum() + (v[0] * xj).sum() * d.dx + (e.balance[0] * xk).sum()
+    return mass, mu
+
+
+def test_capped_removal_takes_at_most_one_particle_and_never_goes_negative():
+    e = engine()
+    v = np.array([[2.0, 0.3, -0.1, 1.0] + [0.0] * 12])
+    M = e._capped_removal(v, 0, 0)
+    # takes min(1/h, max(v_j, 0)) = 1, 0.3, 0, 1 from the four cells, times dx = 1/4
+    assert M == pytest.approx((1 + 0.3 + 0 + 1) / 4)
+    assert np.allclose(v[0, :4], [1.0, 0.0, -0.1, 0.0])
+    assert 0.0 <= M <= 1.0
+
+
+@pytest.mark.parametrize("M", [0.3, 0.7, 1.0])
+def test_balanced_conversion_keeps_the_balance_below_one(M):
+    e = engine()
+    rng = np.random.default_rng(0)
+    made = taken = 0.0
+    for _ in range(500):
+        made += e._balanced(0, 0, M, rng.random())
+        taken += M
+        assert abs(e.balance[0, 0]) < 1.0
+    assert made + e.balance[0, 0] == pytest.approx(taken)  # mass taken = made + balance
+
+
+def test_no_push_case_A_keeps_mass_and_centre_of_mass_exactly():
+    e = engine()
+    X = np.zeros((1, 4), dtype=int)
+    v = np.zeros((1, 16))
+    v[0, 0:4] = 2.0        # compartment 0: Y = 2 >= 1, the PDE side
+    v[0, 4] = 1.2          # compartment 1: a trace of mass 0.3, leaning left
+    Y = e.d.compartment_mass(v)
+    before = moments(e, X, v)
+    e._no_push(X, v, 0, 1, Y, np.random.default_rng(3))
+    after = moments(e, X, v)
+    assert after[0] == pytest.approx(before[0], abs=1e-12)
+    assert after[1] == pytest.approx(before[1], abs=1e-12)
+    assert np.all(v[0, 4:8] == 0.0)  # the trace is gone
+
+
+def test_closed_system_conserves_particles_plus_pde_plus_balance():
+    from srcm_lite import SRCMModel
+    from systems import CASES
+    build, kw = CASES["diffusion"]
+    res, _ = build(SRCMModel).run(mode="hybrid", seed=4, **kw)
+    total = res.ssa.sum(axis=(0, 1)) + res.pde_mass().sum(axis=(0, 1)) + res.balance.sum(axis=(0, 1))
+    assert np.allclose(total, total[0], atol=1e-9)
+    assert np.abs(res.balance).max() < 1.0
+
+
+def test_particle_to_pde_and_back_change_nothing_on_average():
+    """A particle -> PDE event adds exactly one particle's worth of mass, centred on x_k."""
+    e = engine()
+    v = np.zeros((1, 16))
+    v[0, e.d.cells(2)] += e.inv_h
+    assert e.d.compartment_mass(v)[0, 2] == pytest.approx(1.0)
+    assert (v[0] * e.d.x_cells).sum() * e.d.dx == pytest.approx(e.d.x_compartments[2])

@@ -1,0 +1,51 @@
+# This CITATION.cff file was generated with cffconvert.
+# Visit https://citation-file-format.github.io/ for more information.
+cff-version: 1.3.2
+message: >-
+  If you use this software, please cite it using the
+  metadata in this file, and cite the companion method paper
+  (see preferred-citation) in any academic work.
+title: "srcm-lite: a 1D reference implementation of the Spatial Regime Conversion Method"
+type: software
+authors:
+  - given-names: Charlie
+    family-names: Cameron
+    email: cgyc20@bath.ac.uk
+    affiliation: University of Bath, UK
+    orcid: "https://orcid.org/0009-0003-1252-1989"
+identifiers:
+  - description: >-
+      The full srcm library, of which srcm-lite is the 1D reference
+      implementation of the method.
+    type: url
+    value: https://github.com/Cgyc20/srcm-project
+repository-code: https://github.com/Cgyc20/srcm-lite
+keywords:
+  - reaction-diffusion
+  - stochastic simulation
+  - gillespie algorithm
+  - hybrid methods
+  - spatial modelling
+  - mathematical biology
+  - partial differential equations
+license: MIT
+license-url: https://spdx.org/licenses/MIT.html
+version: "0.1.0"
+date-released: "2026-12-08"
+preferred-citation:
+  type: article
+  authors:
+    - given-names: C. G.
+      family-names: Cameron
+    - given-names: C. A.
+      family-names: Smith
+    - given-names: C. A.
+      family-names: Yates
+  doi: 10.3390/math13213406
+  title: 'The Spatial Regime Conversion Method'
+  journal: Mathematics
+  year: 2025
+  volume: "13"
+  issue: "21"
+  start: "3406"
+  url: https://doi.org/10.3390/math13213406

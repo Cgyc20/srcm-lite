@@ -1,0 +1,31 @@
+[project]
+name = "srcm-lite"
+version = "0.1.0"
+description = "A small, readable 1D reference implementation of the Spatial Regime Conversion Method (SRCM)"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+authors = [{ name = "Charlie Cameron", email = "cgyc20@bath.ac.uk" }]
+dependencies = ["numpy", "matplotlib"]
+
+[project.optional-dependencies]
+parallel = ["joblib", "tqdm"]
+test = ["pytest"]
+
+[project.urls]
+"Full library" = "https://github.com/Cgyc20/srcm-project"
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+

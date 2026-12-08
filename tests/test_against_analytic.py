@@ -1,0 +1,51 @@
+"""Results checked against things known exactly."""
+import numpy as np
+import pytest
+
+from srcm_lite import SRCMModel
+
+
+def test_ssa_decay_mean():
+    m = SRCMModel(["A"]).diffusion(A=0.1).rates(k=0.5).reaction({"A": 1}, {}, rate="k")
+    X0 = np.full(10, 20)
+    res, _ = m.run(mode="ssa", L=10.0, K=10, total_time=2.0, dt=0.5, init_counts={"A": X0},
+                   repeats=200, output="mean", progress=False)
+    expected = 200 * np.exp(-0.5 * res.time)
+    assert np.allclose(res.total()[0], expected, rtol=0.03)
+
+
+def test_pde_conserves_mass_under_zero_flux_diffusion():
+    m = SRCMModel(["U"]).diffusion(U=0.2).pde(lambda U, r: (np.zeros_like(U),))
+    X0 = np.zeros(20, dtype=int)
+    X0[3] = 100
+    res, _ = m.run(mode="pde", L=20.0, K=20, total_time=5.0, dt=0.05, init_counts={"U": X0})
+    assert np.allclose(res.total()[0], 100.0, atol=1e-9)
+
+
+def test_production_degradation_steady_state_when_production_is_left_out_of_the_pde():
+    m = (SRCMModel(["U"]).diffusion(U=0.08).rates(alpha=4.0, beta=0.15)
+         .reaction({}, {"U": 1}, rate="alpha").reaction({"U": 1}, {}, rate="beta")
+         .conversion(threshold={"U": [10, 20]}, rate=1.0)
+         .pde(lambda U, r: (-r["beta"] * U,)))
+    X0 = np.zeros(20, dtype=int)
+    res, _ = m.run(mode="hybrid", L=15.0, K=20, total_time=40.0, dt=0.1, init_counts={"U": X0},
+                   repeats=6, output="mean", progress=False)
+    late = res.total()[0, -100:].mean()
+    assert late == pytest.approx(4.0 * 15.0 / 0.15, rel=0.05)   # alpha L / beta = 400
+
+
+def test_cfl_warning():
+    m = SRCMModel(["U"]).diffusion(U=0.1).pde(lambda U, r: (np.zeros_like(U),))
+    with pytest.warns(UserWarning, match="dx"):
+        m.run(mode="pde", L=4.0, K=4, total_time=1.0, dt=0.5, init_counts={"U": np.array([20, 0, 0, 0])})
+
+
+def test_save_and_load(tmp_path):
+    from srcm_lite import load
+    m = (SRCMModel(["U"]).diffusion(U=0.1).conversion(threshold=[5, 10])
+         .pde(lambda U, r: (np.zeros_like(U),)))
+    res, meta = m.run(mode="hybrid", L=10.0, K=10, total_time=1.0, dt=0.1,
+                      init_counts={"U": np.full(10, 8)})
+    back = load(res.save(tmp_path / "run.npz"))
+    assert np.array_equal(back.ssa, res.ssa) and np.array_equal(back.pde, res.pde)
+    assert back.meta["cleanup"] == meta["cleanup"]
