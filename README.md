@@ -129,7 +129,7 @@ compartment's initial state $\mathbf u_0$ with a set $\mathcal Z$ of species mad
 $$
 J_{ij}(\mathbf u_0) = \left.\frac{\partial f^{(i)}}{\partial u^{(j)}}\right|_{\mathbf u = \mathbf u_0},
 \quad i, j \in \mathcal Z, \qquad
-\Lambda(\mathbf u_0) = \max_{\lambda \in \sigma(\mathbf J(\mathbf u_0))} \operatorname{Re}\lambda .
+\Lambda(\mathbf u_0) = \max_{\lambda \in \sigma(\mathbf J(\mathbf u_0))} \mathrm{Re}\,\lambda .
 $$
 
 If $\Lambda(\mathbf u_0) > 0$, the absent species in the growing eigenspace are *marked*. So the
