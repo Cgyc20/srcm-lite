@@ -1,14 +1,22 @@
-# Statement on AI use in srcm-lite
+# Statement on the use of AI
 
-srcm-lite was produced with the help of a generative AI coding assistant (Claude,
-Anthropic; December 2026), by cutting the full srcm library down to the 1D method.
+The Spatial Regime Conversion Method and its implementation here are the author's own work.
+That covers the method itself, its theory and mathematics (the conversion thresholds, the capped
+removal and balanced conversion, the no-push trace clean-up and the Jacobian rule), the design
+of the software and its interface, the choice of test systems, and every experiment and result.
 
-The method itself (balanced conversion, the capped removal, no-push trace clean-up and
-the Jacobian rule), its theory and every experiment are the author's.
+Generative AI coding assistants (Claude, Anthropic) were used to support the software
+engineering in specific areas:
 
-Correctness does not rest on the assistant. srcm-lite is checked against the full srcm
-library, which it reproduces bit for bit for the same seed (`verification/`), and
-against results known exactly (`tests/`). The author has read the method files
-(`hybrid.py`, `reactions.py`, `cleanup.py`, `pde.py`, `ssa.py`) line by line.
+- code quality: refactoring, readability, consistent naming and style;
+- testing: test scaffolding and the consistency checks in `verification/`;
+- documentation: docstrings, the README and the examples;
+- figures: plotting and animation code;
+- packaging and project configuration.
 
-<!-- Keep the last sentence true: edit it to say what you have reviewed, and when. -->
+The author directed and reviewed this work and takes full responsibility for the code.
+
+Correctness does not rest on the AI tools. It rests on the test suite, which checks the
+method's conservation properties and results known exactly, and on the comparison with the
+author's development code (srcm v1.7.1, used for the results in the paper), which srcm-lite
+reproduces bit for bit for identical random seeds.

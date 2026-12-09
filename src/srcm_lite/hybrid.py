@@ -24,8 +24,7 @@ particles made. With a = b_k + M it makes a particle for certain if a >= 1, neve
 if a <= 0, and with probability a otherwise; then b_k = a - C. So particles + PDE
 + balance is conserved exactly, and |b_k| < 1.
 
-Notation follows the conversion-theory note; the full library (srcm) cites its
-labels next to each function.
+Notation follows the conversion-theory note.
 """
 from __future__ import annotations
 
@@ -149,7 +148,7 @@ class HybridEngine:
         """Particle of species s in compartment k jumps left (u < 1/2) or right.
 
         Zero-flux walls: a jump out of the domain is cancelled. At the left wall
-        the full library sends a *left* attempt into compartment 1 and cancels a
+        the development code (srcm) sends a *left* attempt into compartment 1 and cancels a
         right attempt; that has the same law as a reflecting wall (each happens
         with probability 1/2) and we keep it so both codes give identical runs.
         """

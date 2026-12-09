@@ -1,4 +1,4 @@
-"""srcm-lite and the full srcm library give identical hybrid runs for the same seed.
+"""srcm-lite and the author's development code (srcm 1.7.1) give identical hybrid runs for the same seed.
 Skipped when srcm is not installed."""
 import numpy as np
 import pytest

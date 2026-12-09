@@ -1,4 +1,5 @@
-"""Check that srcm-lite gives the same runs as the full srcm library.
+"""Check that srcm-lite gives the same runs as the author's development code (srcm 1.7.1),
+which produced the results in the paper.
 
 Hybrid: same seed -> identical particles, PDE and balance at every recorded time.
 SSA: identical sequence of events (srcm records the state just after the event that

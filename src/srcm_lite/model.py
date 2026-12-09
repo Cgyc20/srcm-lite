@@ -36,8 +36,8 @@ from .results import Results
 from .ssa import SSAEngine
 
 _METHOD_ONLY = (
-    "srcm-lite implements only the method (balanced conversion, no-push trace clean-up, "
-    "Jacobian rule). Use the full srcm library for the developer options."
+    "srcm-lite runs the method with its current settings (balanced conversion, no-push "
+    "trace clean-up, Jacobian rule); earlier and experimental rules are not included."
 )
 
 

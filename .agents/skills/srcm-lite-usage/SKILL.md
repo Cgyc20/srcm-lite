@@ -1,6 +1,6 @@
 ---
 name: srcm-lite-usage
-description: How to write run scripts with srcm-lite (the 1D SRCM reference implementation) — the SRCMModel API, run modes and outputs, result shapes, figures, and the pitfalls (zero-order terms, time step, thresholds). Load before writing or editing any script that imports srcm_lite.
+description: How to write run scripts with srcm-lite (the 1D implementation of SRCM) — the SRCMModel API, run modes and outputs, result shapes, figures, and the pitfalls (zero-order terms, time step, thresholds). Load before writing or editing any script that imports srcm_lite.
 ---
 
 # Using srcm-lite

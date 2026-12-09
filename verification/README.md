@@ -1,6 +1,6 @@
 # Verification against srcm
 
-`compare_with_srcm.py` checks srcm-lite against the full srcm library (install both in
+`compare_with_srcm.py` checks srcm-lite against the author's development code (srcm 1.7.1) (install both in
 one environment, e.g. `pip install -e ../srcm-project -e .`). `systems.py` holds the six
 test systems, written once and built in either library. The same comparison runs in
 `pytest` (`tests/test_same_as_srcm.py`), and is skipped when srcm is not installed.

@@ -1,5 +1,5 @@
-"""srcm-lite: a small, readable reference implementation of the Spatial Regime
-Conversion Method (SRCM) in 1D, for the paper. The full library is srcm."""
+"""srcm-lite: the Spatial Regime Conversion Method (SRCM) in 1D, with the method's
+current settings (balanced conversion, no-push trace clean-up, the Jacobian rule)."""
 __version__ = "0.1.0"
 
 from .analysis import fit_wavespeed, front_position, hde, normalise  # noqa: E402

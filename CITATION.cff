@@ -5,7 +5,7 @@ message: >-
   If you use this software, please cite it using the
   metadata in this file, and cite the companion method paper
   (see preferred-citation) in any academic work.
-title: "srcm-lite: a 1D reference implementation of the Spatial Regime Conversion Method"
+title: "srcm-lite: the Spatial Regime Conversion Method in 1D"
 type: software
 authors:
   - given-names: Charlie

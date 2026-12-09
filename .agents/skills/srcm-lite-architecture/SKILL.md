@@ -1,14 +1,14 @@
 ---
 name: srcm-lite-architecture
-description: Developer map of srcm-lite, the 1D reference implementation of the Spatial Regime Conversion Method — what each file does, the conservation contracts, and the rule that srcm-lite must stay bit-identical to the full srcm library. Load before changing anything in srcm-lite/src/.
+description: Developer map of srcm-lite, the 1D implementation of the Spatial Regime Conversion Method — what each file does, the conservation contracts, and the rule that srcm-lite must stay bit-identical to the author's development code (srcm 1.7.1). Load before changing anything in srcm-lite/src/.
 ---
 
 # srcm-lite architecture
 
-srcm-lite is the *published, reviewer-facing* implementation of SRCM in 1D: ~1,400 lines
-of plain NumPy, the method and nothing else. The full library (`srcm-project`, package
-`srcm`) is the development tool. **srcm-lite exists to be read and explained**, so
-clarity beats speed and features.
+srcm-lite is the published implementation of SRCM in 1D, with the method's current
+settings: ~1,500 lines of plain NumPy. The author's larger development code (`srcm-project`,
+package `srcm`, not public) is where 2D, the web front end and experimental rules live.
+**srcm-lite is meant to be read and explained**, so clarity beats speed and features.
 
 ## Method in one paragraph
 
@@ -52,7 +52,7 @@ order, then DD, DC(, CD) within a reaction.
 3. **Never negative.** Capped removal takes min(1/h, max(v_j, 0)) per cell; channels
    that take PDE mass fire only where every cell holds ≥ 1/h.
 4. **PDE RHS = reaction terms only**, and no zero-order terms (they make particles).
-5. **Only the method.** No developer options; refuse them with a clear error.
+5. **The method's current settings only.** No developer options; refuse them with a clear error.
 
 ## Where things go
 

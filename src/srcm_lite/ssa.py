@@ -12,7 +12,7 @@ compartment at its mass-action propensity
 The state is recorded on the grid t = 0, dt, 2dt, ...: the value at a grid time
 is the state just before the first event after it.
 
-Zero-flux walls (as in the full library's SSA): in the two end compartments the
+Zero-flux walls (as in the development code's SSA): in the two end compartments the
 jump propensity is halved and both directions point inwards, so a particle there
 leaves at rate D/h^2, towards the interior.
 """

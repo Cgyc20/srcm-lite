@@ -1,6 +1,6 @@
 # AGENTS.md — instructions for AI coding agents using srcm-lite
 
-srcm-lite is a 1D reference implementation of the Spatial Regime Conversion Method (SRCM):
+srcm-lite is the 1D implementation of the Spatial Regime Conversion Method (SRCM):
 a hybrid of a spatial Gillespie SSA (particles, where numbers are low) and a PDE (where they
 are high), with balanced conversion, no-push trace clean-up and the Jacobian rule.
 Reference: Cameron, Smith & Yates (2025), Mathematics 13(21) 3406.
