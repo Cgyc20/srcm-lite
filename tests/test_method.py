@@ -2,6 +2,7 @@
 import numpy as np
 import pytest
 
+from srcm_lite._kernels import Uniforms
 from srcm_lite.domain import Domain
 from srcm_lite.hybrid import HybridEngine
 from srcm_lite.pde import reaction_terms
@@ -53,7 +54,7 @@ def test_no_push_case_A_keeps_mass_and_centre_of_mass_exactly():
     v[0, 4] = 1.2          # compartment 1: a trace of mass 0.3, leaning left
     Y = e.d.compartment_mass(v)
     before = moments(e, X, v)
-    e._no_push(X, v, 0, 1, Y, np.random.default_rng(3))
+    e._no_push(X, v, 0, 1, Y, Uniforms(np.random.default_rng(3)))
     after = moments(e, X, v)
     assert after[0] == pytest.approx(before[0], abs=1e-12)
     assert after[1] == pytest.approx(before[1], abs=1e-12)

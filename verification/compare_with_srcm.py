@@ -50,44 +50,59 @@ for name, (build, kw) in CASES.items():
                f"cleaned={lmeta['cleanup']['species']}  srcm {t1-t0:5.1f}s  lite {t2-t1:5.1f}s {first_diff}")
 
 
-print("\nPure SSA, same seed (event sequence):")
+print("\nPure SSA, same seed: the same events as srcm, and the compiled loop equals the Python loop:")
 
 
-def lite_ssa_post_event(engine, X0, total_time, dt, seed):
-    """srcm-lite's SSA loop, recording as srcm does (state after the crossing event)."""
+def lite_ssa_post_event(engine, X0, total_time, dt, seed, before=False):
+    """srcm-lite's SSA event loop in plain Python (same propensities and draws). Records as
+    srcm does, the state after the event that passes each grid time, or with before=True
+    as srcm-lite does, the state just before it."""
+    from srcm_lite import _kernels as kern
     rng = np.random.default_rng(seed)
-    n, K = engine.n, engine.d.K
-    X = np.asarray(X0).astype(int).copy()
+    n, K, h = engine.n, engine.d.K, engine.d.h
+    X = np.asarray(X0).astype(np.int64).copy()
     n_steps = int(np.floor(total_time / dt)) + 1
-    out = np.zeros((n_steps,) + X.shape, dtype=int)
+    out = np.zeros((n_steps,) + X.shape, dtype=np.int64)
     out[0] = X
-    engine.a = np.zeros((n + len(engine.reactions)) * K)
+    prop = np.zeros((n + len(engine.rx_kind)) * K)
+
+    def refresh(k):
+        kern.ssa_refresh(k, X, prop, K, h, engine.scale, engine.jump_total, engine.rx_kind,
+                         engine.rx_rate, engine.rx_a, engine.rx_b)
+
     for k in range(K):
-        engine._refresh(X, k)
+        refresh(k)
     t = 0.0
     while t < total_time:
-        a0 = float(engine.a.sum())
+        a0 = float(prop.sum())
         if a0 <= 0.0:
             out[int(t / dt) + 1:] = X
             break
         r1, r2, r3 = rng.random(3)
         old, t = t, t + (1.0 / a0) * np.log(1.0 / r1)
-        idx = int(np.searchsorted(np.cumsum(engine.a), r2 * a0))
-        block, k = divmod(idx, K)
+        lo, hi = int(old / dt), int(t / dt)
+        if before and hi > lo:
+            out[lo + 1:min(hi + 1, n_steps)] = X
+        block, k = divmod(int(np.searchsorted(np.cumsum(prop), r2 * a0)), K)
         if block < n:
             s = block
             if X[s, k] > 0:
-                target = engine._neighbour(k, left=r3 * engine.jump_total[s] < engine.jump[s])
+                left = r3 * engine.jump_total[s] < engine.jump[s]
+                if engine.d.boundary == "periodic":
+                    target = (k - 1) % K if left else (k + 1) % K
+                else:
+                    target = 1 if k == 0 else K - 2 if k == K - 1 else (k - 1 if left else k + 1)
                 X[s, k] -= 1
                 X[s, target] += 1
-                engine._refresh(X, k)
-                engine._refresh(X, target)
+                refresh(k)
+                refresh(target)
         else:
             X[:, k] += engine.stoich[:, block - n]
-            engine._refresh(X, k)
-        lo, hi = int(old / dt), int(t / dt)
-        if hi > lo:
+            refresh(k)
+        if not before and hi > lo:
             out[lo + 1:min(hi + 1, n_steps)] = X
+    if before:
+        out[min(int(t / dt), n_steps - 1) + 1:] = X
     return np.transpose(out, (1, 2, 0))
 
 
@@ -103,7 +118,8 @@ for name, (build, kw) in CASES.items():
         full, _ = build(srcm.SRCMModel).run(mode="ssa", seed=seed, progress=False, **kw)
         post = lite_ssa_post_event(engine, X0, kw["total_time"], kw["dt"], seed)
         lite, _ = build(srcm_lite.SRCMModel).run(mode="ssa", seed=seed, progress=False, **kw)
-        report(f"{name:24s} seed {seed}", np.array_equal(full.ssa, post),
+        pre = lite_ssa_post_event(engine, X0, kw["total_time"], kw["dt"], seed, before=True)
+        report(f"{name:24s} seed {seed}", np.array_equal(full.ssa, post) and np.array_equal(lite.ssa, pre),
                f"(recorded frames that differ from srcm's: "
                f"{int(np.any(full.ssa != lite.ssa, axis=(0, 1)).sum())}/{full.ssa.shape[-1]})")
 

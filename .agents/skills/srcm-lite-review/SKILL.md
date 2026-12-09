@@ -25,7 +25,8 @@ State pass / fail / not applicable for each item, with file:line evidence for fa
 ## 3. Readability (the point of this package)
 
 - [ ] Each function does one thing and its docstring says what, in the paper's notation.
-- [ ] No speed tricks that hide the maths (caching, numba, vectorised index gymnastics).
+- [ ] No speed tricks that hide the maths: kernels stay plain loops that mirror the method;
+      sums use `range_sum`, random numbers come from `Uniforms`.
 - [ ] A reviewer of the paper could follow `hybrid.py` top to bottom.
 - [ ] README "Differences from srcm" and "Known issues" are still true.
 

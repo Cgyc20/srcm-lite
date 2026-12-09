@@ -6,9 +6,10 @@ description: Developer map of srcm-lite, the 1D implementation of the Spatial Re
 # srcm-lite architecture
 
 srcm-lite is the published implementation of SRCM in 1D, with the method's current
-settings: ~1,500 lines of plain NumPy. The author's larger development code (`srcm-project`,
+settings: ~1,800 lines of Python, with the event loops compiled by numba (`_kernels.py`). The author's larger development code (`srcm-project`,
 package `srcm`, not public) is where 2D, the web front end and experimental rules live.
-**srcm-lite is meant to be read and explained**, so clarity beats speed and features.
+**srcm-lite is meant to be read and explained**: the compiled loops are plain array loops that
+mirror the method step by step, and `NUMBA_DISABLE_JIT=1` runs them as Python.
 
 ## Method in one paragraph
 
@@ -60,4 +61,6 @@ order, then DD, DC(, CD) within a reaction.
   and keep `pytest` (including `test_same_as_srcm.py`) green.
 - New analysis or a new figure → `analysis.py` / `plotting.py`, taking `Results`.
 - New example → `examples/`, runnable as `python examples/<name>.py --out ...`.
-- Never add 2D, numba, a CLI or a web app here: those belong in srcm.
+- Never add 2D, a CLI or a web app here: those belong in srcm.
+- Any sum inside the kernels must use `range_sum`/`pairwise_sum` (numpy's order), and random
+  numbers must come from `Uniforms`, or runs stop being bit-identical.

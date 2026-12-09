@@ -10,7 +10,7 @@
 > are low, the noise that sets front speeds and extinction risk is kept; where they are high,
 > the cheap PDE does the work. srcm-lite is the 1D implementation of the method with its current
 > settings: balanced conversion, the no-push trace clean-up and the Jacobian rule. It is compact
-> (about 1,500 lines of NumPy), tested, and written to be read.
+> (about 1,800 lines of Python), numba-accelerated, tested, and written to be read.
 
 **Author:** Charlie Cameron ([ORCID 0009-0003-1252-1989](https://orcid.org/0009-0003-1252-1989))
 **Paper:** Cameron, C. G., Smith, C. A., & Yates, C. A. (2025). *The Spatial Regime Conversion Method.* Mathematics, 13(21), 3406. [https://doi.org/10.3390/math13213406](https://doi.org/10.3390/math13213406)
@@ -31,7 +31,7 @@ Requires Python ≥ 3.10.
 ```bash
 git clone https://github.com/Cgyc20/srcm-lite.git
 cd srcm-lite
-pip install -e .            # numpy, matplotlib, tqdm, joblib
+pip install -e .            # numpy, numba, matplotlib, tqdm, joblib
 pip install -e ".[test]"    # adds pytest
 ```
 
@@ -76,6 +76,8 @@ total; dashed line: the hybrid's PDE; solid line: pure PDE. The PDE front runs a
 the hybrid's front lies between the two (fitted speeds 0.587 hybrid, 0.530 SSA, 0.670 PDE).*
 
 Progress bars show what is running (`SRCM (hybrid)`, `SSA`, `PDE`); `progress=False` turns them off.
+The first run in a new environment takes a few seconds longer while numba compiles the inner loops;
+the compiled code is cached for later runs.
 
 ## How it works
 
@@ -217,11 +219,32 @@ src/srcm_lite/
   cleanup.py     the Jacobian rule
   pde.py         Laplacian, RK4, the pure PDE
   ssa.py         the pure SSA
+  _kernels.py    the compiled (numba) inner loops: the Gillespie steps, conversion, propensities
   model.py       SRCMModel and run()
   domain.py, results.py, analysis.py, plotting.py, animation.py
 ```
 
-Start with `hybrid.py`; its docstring summarises the method on one page.
+Start with `hybrid.py`; its docstring summarises the method on one page. The event loops in
+`_kernels.py` are written as plain loops over arrays; set `NUMBA_DISABLE_JIT=1` to run them as
+ordinary Python and step through them in a debugger.
+
+## Performance
+
+The Gillespie loops of both the hybrid and the pure SSA are compiled with numba. Random numbers
+are drawn in blocks from numpy's generator, which gives exactly the same sequence as drawing them
+one at a time, so compiling changes the speed and nothing else. Single runs of an FKPP front
+(K = 100 compartments, T = 25), against the author's development code (srcm v1.7.1, also numba):
+
+| Population per compartment | Mode | srcm v1.7.1 | srcm-lite |
+|---|---|---|---|
+| 200 | hybrid | 0.36 s | 0.14 s |
+| 1000 | hybrid | 0.92 s | 0.18 s |
+| 200 | pure SSA | 1.80 s | 0.10 s |
+| 1000 | pure SSA | 9.98 s | 0.58 s |
+
+At 1000 particles per compartment the hybrid is about three times faster than the pure SSA here;
+the gap grows with the population, since the bulk of the population is handled by the PDE.
+Ensembles run in parallel across cores with `parallel=True`.
 
 ## Verification
 

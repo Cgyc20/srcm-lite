@@ -33,9 +33,13 @@ from typing import Callable, Dict, List
 import numpy as np
 from tqdm.auto import tqdm
 
+from . import _kernels as kern
 from .domain import Domain
 from .pde import make_rhs, rk4_step
 from .reactions import PARTICLE, Channel
+
+_FORMS = {"zero": kern.ZERO, "first": kern.FIRST, "DD_same": kern.DD_SAME, "DC_same": kern.DC_SAME,
+          "DD": kern.DD, "DC": kern.DC, "CD": kern.CD}
 
 
 class HybridEngine:
@@ -69,6 +73,24 @@ class HybridEngine:
         self.inv_h = 1.0 / domain.h   # one particle's worth of density
         self.balance = np.zeros((self.n, domain.K))
 
+        # The channels as plain arrays, for the compiled Gillespie loop.
+        m = len(channels)
+        width = max([len(ch.change) for ch in channels] + [1])
+        self.ch_form = np.array([_FORMS[ch.form] for ch in channels], dtype=np.int64)
+        self.ch_rate = np.array([float(rates[ch.rate]) for ch in channels], dtype=float)
+        self.ch_a = np.array([ch.a for ch in channels], dtype=np.int64)
+        self.ch_b = np.array([ch.b for ch in channels], dtype=np.int64)
+        self.ch_consumes = np.array([ch.consumes for ch in channels], dtype=np.int64)
+        self.ch_count = np.array([len(ch.change) for ch in channels], dtype=np.int64)
+        self.ch_regime = np.zeros((m, width), dtype=np.int64)   # 0 particles, 1 PDE
+        self.ch_species = np.zeros((m, width), dtype=np.int64)
+        self.ch_amount = np.zeros((m, width), dtype=np.int64)
+        for r, ch in enumerate(channels):
+            for e, (regime, sp, amount) in enumerate(ch.change):
+                self.ch_regime[r, e] = 0 if regime == PARTICLE else 1
+                self.ch_species[r, e] = sp
+                self.ch_amount[r, e] = amount
+
     # ------------------------------------------------------------------
     # The run: Gillespie, then RK4, then clean-up, every dt
     # ------------------------------------------------------------------
@@ -76,22 +98,22 @@ class HybridEngine:
             progress: bool = False):
         """X0: (n_species, K) particles; v0: (n_species, n_pde) density.
         Returns time (T,), X (n_species, K, T), v (n_species, n_pde, T), balance (n_species, K, T)."""
-        rng = np.random.default_rng(seed)
-        X = np.asarray(X0).astype(int).copy()
+        u = kern.Uniforms(np.random.default_rng(seed))
+        X = np.asarray(X0).astype(np.int64).copy()
         v = np.asarray(v0, dtype=float).copy()
         self.balance = np.zeros((self.n, self.d.K))
 
         n_steps = int(np.floor(total_time / dt)) + 1
         time = np.arange(n_steps, dtype=float) * dt
-        X_out = np.zeros(X.shape + (n_steps,), dtype=int)
+        X_out = np.zeros(X.shape + (n_steps,), dtype=np.int64)
         v_out = np.zeros(v.shape + (n_steps,))
         b_out = np.zeros(X.shape + (n_steps,))
         X_out[..., 0], v_out[..., 0] = X, v
 
         for n in tqdm(range(n_steps - 1), desc="SRCM (hybrid)", unit="step", disable=not progress):
-            self._gillespie(X, v, time[n], time[n + 1], rng)    # 1. PDE frozen
+            self._gillespie(X, v, time[n], time[n + 1], u)      # 1. PDE frozen
             v = rk4_step(v, dt, self.rhs)                       # 2. PDE step
-            self._clean_up_traces(X, v, rng)                     # 3. traces
+            self._clean_up_traces(X, v, u)                       # 3. traces
             X_out[..., n + 1], v_out[..., n + 1], b_out[..., n + 1] = X, v, self.balance
         return time, X_out, v_out, b_out
 
@@ -100,116 +122,43 @@ class HybridEngine:
     # ------------------------------------------------------------------
     # Propensities sit in one vector, in blocks of K (one entry per compartment):
     #   [ jumps of species 0..n-1 | PDE->particle 0..n-1 | particle->PDE 0..n-1 | channels ]
-    # After an event only the compartments it touched are refreshed.
+    # Every event is drawn and applied in the compiled loop kern.gillespie_interval;
+    # after an event only the compartments it touched are refreshed (kern.refresh).
 
-    def _gillespie(self, X, v, t, t_end, rng) -> None:
-        n, K = self.n, self.d.K
-        self.a = np.zeros((3 * n + len(self.channels)) * K)
-        self.Y = self.d.compartment_mass(v)
-        for k in range(K):
-            self._refresh(X, v, k)
-
-        while t < t_end:
-            a0 = float(self.a.sum())
-            if a0 <= 0.0:
-                return
-            r1, r2 = rng.random(), rng.random()
-            tau = (1.0 / a0) * np.log(1.0 / r1)
-            if t + tau >= t_end:
-                return  # the next event falls after t_end
-            t += tau
-            idx = int(np.searchsorted(np.cumsum(self.a), r2 * a0))
-            idx = min(idx, len(self.a) - 1)  # guard against round-off at the very end
-            block, k = divmod(idx, K)
-
-            if block < n:                                   # a particle jumps
-                touched = self._jump(X, block, k, rng.random())
-            elif block < 2 * n:                             # PDE -> particle
-                s, u = block - n, rng.random()
-                M = self._capped_removal(v, s, k)
-                X[s, k] += self._balanced(s, k, M, u)
-                touched = [k]
-            elif block < 3 * n:                             # particle -> PDE
-                s = block - 2 * n
-                X[s, k] -= 1
-                v[s, self.d.cells(k)] += self.inv_h
-                touched = [k]
-            else:                                           # a reaction channel
-                for regime, s, amount in self.channels[block - 3 * n].change:
-                    if regime == PARTICLE:
-                        X[s, k] += amount
-                    else:
-                        v[s, self.d.cells(k)] += amount * self.inv_h
-                touched = [k]
-            for j in touched:
-                self._refresh(X, v, j)
-
-    def _jump(self, X, s: int, k: int, u: float) -> List[int]:
-        """Particle of species s in compartment k jumps left (u < 1/2) or right.
-
-        Zero-flux walls: a jump out of the domain is cancelled. At the left wall
-        the development code (srcm) sends a *left* attempt into compartment 1 and cancels a
-        right attempt; that has the same law as a reflecting wall (each happens
-        with probability 1/2) and we keep it so both codes give identical runs.
-        """
-        K = self.d.K
-        if X[s, k] <= 0:
-            return []
-        left = u * self.jump_total[s] < self.jump[s]
-        if self.d.boundary == "periodic":
-            target = (k - 1) % K if left else (k + 1) % K
-        elif k == 0:
-            target = 1 if left else -1
-        elif k == K - 1:
-            target = K - 2 if left else -1
-        else:
-            target = k - 1 if left else k + 1
-        if target < 0:
-            return []
-        X[s, k] -= 1
-        X[s, target] += 1
-        return [k, target]
-
-    def _refresh(self, X, v, k: int) -> None:
-        """Recompute every propensity in compartment k."""
-        n, K, a = self.n, self.d.K, self.a
-        cells = v[:, self.d.cells(k)]
-        self.Y[:, k] = cells.sum(axis=1) * self.d.dx
-        Y = self.Y
-        for s in range(n):
-            N = float(X[s, k]) + Y[s, k]
-            a[s * K + k] = self.jump_total[s] * float(X[s, k])
-            a[(n + s) * K + k] = self.gamma[s] * max(Y[s, k], 0.0) if N < self.theta_cd[s] else 0.0
-            a[(2 * n + s) * K + k] = self.gamma[s] * float(X[s, k]) if N > self.theta_dc[s] else 0.0
-        for r, ch in enumerate(self.channels):
-            c = ch.consumes
-            # a channel that takes PDE mass needs a whole particle's worth in every cell
-            allowed = c < 0 or (bool(np.all(cells[c] >= self.inv_h)) and Y[c, k] >= 0.0)
-            val = ch.propensity(X, Y, k, self.rates, self.d.h) if allowed else 0.0
-            a[(3 * n + r) * K + k] = val if val > 0.0 else 0.0
+    def _gillespie(self, X, v, t, t_end, u: kern.Uniforms) -> None:
+        d = self.d
+        self.prop = np.zeros((3 * self.n + len(self.channels)) * d.K)
+        self.Y = np.zeros((self.n, d.K))
+        for k in range(d.K):
+            kern.refresh(k, X, v, self.Y, self.prop, d.K, d.P, d.dx, d.h, self.jump_total,
+                         self.gamma, self.theta_cd, self.theta_dc, self.ch_form, self.ch_rate,
+                         self.ch_a, self.ch_b, self.ch_consumes)
+        finished = False
+        while not finished:
+            t, u.pos, finished = kern.gillespie_interval(
+                t, t_end, X, v, self.Y, self.prop, self.balance, u.u, u.pos, d.K, d.P, d.dx,
+                d.h, d.boundary == "periodic", self.jump, self.jump_total, self.gamma,
+                self.theta_cd, self.theta_dc, self.ch_form, self.ch_rate, self.ch_a, self.ch_b,
+                self.ch_consumes, self.ch_regime, self.ch_species, self.ch_amount, self.ch_count)
+            if not finished:
+                u.refill()
 
     # ------------------------------------------------------------------
-    # Conversion: the capped removal and balanced conversion
+    # Conversion: the capped removal and balanced conversion (see _kernels.py)
     # ------------------------------------------------------------------
     def _capped_removal(self, v, s: int, k: int) -> float:
-        """Take min(1/h, max(v_j, 0)) from each PDE cell of compartment k; return the
-        mass taken, M in [0, 1]. No cell goes negative."""
-        B = self.d.cells(k)
-        delta = np.minimum(self.inv_h, np.maximum(v[s, B], 0.0))
-        v[s, B] -= delta
-        return float(delta.sum() * self.d.dx)
+        """Take min(1/h, max(v_j, 0)) from each PDE cell of compartment k; return the mass
+        taken, M in [0, 1]. No cell goes negative."""
+        return kern.capped_removal(v, s, k, self.d.P, self.inv_h, self.d.dx)
 
     def _balanced(self, s: int, k: int, M: float, u: float) -> int:
         """Balanced conversion: particles to make (0 or 1) for PDE mass M just taken."""
-        a = float(self.balance[s, k]) + M
-        C = 1 if a >= 1.0 else (0 if a <= 0.0 else int(u < a))
-        self.balance[s, k] = a - C
-        return C
+        return kern.balanced(self.balance, s, k, M, u)
 
     # ------------------------------------------------------------------
     # 3. Trace clean-up (no-push)
     # ------------------------------------------------------------------
-    def _clean_up_traces(self, X, v, rng) -> None:
+    def _clean_up_traces(self, X, v, u: kern.Uniforms) -> None:
         """Resolve every trace: 0 < Y_k < 1 where N_k < Theta_cd, cleaned species only.
         Traces and Y are found once, before any is resolved (resolving one never
         creates or changes another)."""
@@ -221,9 +170,9 @@ class HybridEngine:
         for s in range(self.n):
             for k in range(self.d.K):
                 if trace[s, k]:
-                    self._no_push(X, v, s, k, Y, rng)
+                    self._no_push(X, v, s, k, Y, u)
 
-    def _no_push(self, X, v, s: int, k: int, Y, rng) -> None:
+    def _no_push(self, X, v, s: int, k: int, Y, u: kern.Uniforms) -> None:
         """Resolve the trace of species s in compartment k without moving its centre
         of mass (on average).
 
@@ -254,13 +203,12 @@ class HybridEngine:
 
         if neighbour < 0:                          # Cases B and C
             M = self._capped_removal(v, s, k)
-            u = float(rng.random()) if M > 0.0 else 1.0
-            X[s, k] += self._balanced(s, k, M, u)
+            r = u.take() if M > 0.0 else 1.0
+            X[s, k] += self._balanced(s, k, M, r)
             return
 
         p = 1.0 - beta                             # Case A
         v[s, B] -= v_trace
-        u = float(rng.random())
-        X[s, k] += self._balanced(s, k, Y_k * p, u)
+        X[s, k] += self._balanced(s, k, Y_k * p, u.take())
         handed_back = Y_k * (1.0 - p)              # = Y_k beta
         v[s, d.cells(neighbour)] += handed_back / (P * d.dx)
