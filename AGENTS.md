@@ -2,7 +2,8 @@
 
 srcm-lite is the 1D implementation of the Spatial Regime Conversion Method (SRCM):
 a hybrid of a spatial Gillespie SSA (particles, where numbers are low) and a PDE (where they
-are high), with balanced conversion, no-push trace clean-up and the Jacobian rule.
+are high), with the Jacobian rule for selecting species, the clean-up sweep over continuous
+sub-particle mass (CSM) with first-moment-preserving splits, and the conversion balance.
 Reference: Cameron, Smith & Yates (2025), Mathematics 13(21) 3406.
 
 ## Skills

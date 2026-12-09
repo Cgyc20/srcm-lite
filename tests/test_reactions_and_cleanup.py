@@ -48,19 +48,19 @@ def test_propensities():
     assert p == pytest.approx([1.5 * 3 * 2 / h, 2 * 1.5 * 3 * 0.5 / h])
 
 
-def clean(species, fn, rates, start):
+def marked(species, fn, rates, start):
     f = reaction_terms(fn, len(species))
     return growing_species(f, rates, species, np.array(start, dtype=float).reshape(len(species), -1))[0]
 
 
 def test_jacobian_rule():
     fkpp = lambda U, r: (2.0 * U - 0.05 * U**2,)  # noqa: E731
-    assert clean(["U"], fkpp, {}, [[10.0]]) == ["U"]
+    assert marked(["U"], fkpp, {}, [[10.0]]) == ["U"]
     quadratic = lambda U, r: (0.01 * U**2 - 0.1 * U,)  # noqa: E731
-    assert clean(["U"], quadratic, {}, [[10.0]]) == []           # 2U -> 3U needs two dilute particles
+    assert marked(["U"], quadratic, {}, [[10.0]]) == []           # 2U -> 3U needs two absent particles
     sis = lambda S, I, r: (-r["b"] * S * I + I, r["b"] * S * I - I)  # noqa: E731
-    assert clean(["S", "I"], sis, {"b": 0.05}, [[40.0], [1.0]]) == ["I"]   # R0 = 2
-    assert clean(["S", "I"], sis, {"b": 0.01}, [[40.0], [1.0]]) == []      # R0 = 0.4
+    assert marked(["S", "I"], sis, {"b": 0.05}, [[40.0], [1.0]]) == ["I"]   # R0 = 2
+    assert marked(["S", "I"], sis, {"b": 0.01}, [[40.0], [1.0]]) == []      # R0 = 0.4
 
 
 def test_developer_options_are_refused():

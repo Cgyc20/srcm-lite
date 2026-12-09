@@ -35,7 +35,7 @@ if __name__ == "__main__":
     hybrid, meta = model.run(mode="hybrid", **run)
     ssa, _ = model.run(mode="ssa", **run)
     pde, _ = model.run(mode="pde", **run)
-    print("cleaned species:", meta["cleanup"]["species"])
+    print("marked species:", meta["cleanup"]["marked"])
     for name, res in [("hybrid", hybrid), ("ssa", ssa), ("pde", pde)]:
         res.save(out / f"{name}.npz")
     plot_snapshots(hybrid, [0, 10, 20, 30], ssa=ssa, pde=pde).savefig(out / "snapshots.pdf")

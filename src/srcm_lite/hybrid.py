@@ -1,30 +1,34 @@
 """The Spatial Regime Conversion Method (SRCM) in 1D.
 
-Each species is held as particles X_k in compartment k (the discrete regime) and
-as a PDE density v_j on the PDE cells (the continuous regime). Y_k is the PDE mass
-in compartment k and N_k = X_k + Y_k its total.
+Every species has both descriptions in every compartment k: a particle count X_k and
+a continuous profile v_j on the P fine cells j of the compartment (the set B_k). The
+continuous mass of the compartment, in particles, and its combined mass are
 
-One time step, from t to t + dt:
+    Y_k = sum_{j in B_k} v_j dx,        N_k = X_k + Y_k .
 
-  1. Gillespie, with the PDE frozen: particle jumps, conversions between the
-     regimes, and the hybrid reaction channels (see reactions.py);
+One time step, from t to t + dt (Algorithm 1 of the paper):
+
+  1. a stochastic interval with the continuous profiles frozen: particle jumps,
+     reactions and ordinary conversion (see reactions.py for the reaction channels);
   2. one RK4 step of the PDE;
-  3. trace clean-up: a trace (0 < Y_k < 1 in a compartment with N_k < Theta_cd,
-     for a species the Jacobian rule picks) is resolved by the no-push rule.
+  3. the clean-up sweep over continuous sub-particle mass (CSM): every pair (species,
+     compartment) with the species marked by the Jacobian rule, 0 < Y_k < 1 and
+     N_k < Theta_cd is converted, by a split when a neighbour qualifies and by capped
+     direct conversion otherwise.
 
-Conversions, in compartment k:
-  particle -> PDE  at rate gamma X_k where N_k > Theta_dc: one particle becomes
-                   1/h of density on each of the compartment's P cells;
-  PDE -> particle  at rate gamma Y_k where N_k < Theta_cd: the capped removal
-                   takes M <= 1 particles' worth of PDE mass, and balanced
-                   conversion decides whether a particle is made.
+Ordinary conversion, in compartment k (thresholds Theta_cd < Theta_dc, rate gamma):
+  particle-to-continuous  at rate gamma X_k while N_k > Theta_dc: one particle is
+                          removed and every cell of B_k gains density 1/h;
+  continuous-to-particle  at rate gamma Y_k while N_k < Theta_cd: capped direct
+                          conversion removes rho_k <= 1 (eq. removal of the paper), and
+                          the conversion balance decides how many particles to emit.
 
-Balanced conversion keeps a balance b_k per compartment: PDE mass taken minus
-particles made. With a = b_k + M it makes a particle for certain if a >= 1, never
-if a <= 0, and with probability a otherwise; then b_k = a - C. So particles + PDE
-+ balance is conserved exactly, and |b_k| < 1.
+The conversion balance b_k is the mass credited for conversion minus the particles
+emitted. With b~ = b_k + rho_k, one particle is emitted for certain if b~ >= 1, none if
+b~ <= 0, and one with probability b~ otherwise; then b_k = b~ - C (eq. balanced). So
+particles + continuous mass + balances is conserved exactly, and |b_k| < 1.
 
-Notation follows the conversion-theory note.
+Names and symbols follow the paper (draft 12).
 """
 from __future__ import annotations
 
@@ -54,7 +58,7 @@ class HybridEngine:
         theta_cd: np.ndarray,             # per species
         theta_dc: np.ndarray,             # per species
         gamma: np.ndarray,                # conversion rate per species
-        cleaned: np.ndarray,              # per species, bool: resolve its traces?
+        marked: np.ndarray,               # per species, bool: marked by the Jacobian rule?
     ):
         self.d = domain
         self.species = list(species)
@@ -64,7 +68,7 @@ class HybridEngine:
         self.theta_cd = np.asarray(theta_cd, dtype=float)
         self.theta_dc = np.asarray(theta_dc, dtype=float)
         self.gamma = np.asarray(gamma, dtype=float)
-        self.cleaned = np.asarray(cleaned, dtype=bool)
+        self.marked = np.asarray(marked, dtype=bool)
         self.rhs = make_rhs(pde_terms, rates, D, domain.dx, domain.boundary)
 
         # A particle jumps left or right, each at rate D/h^2.
@@ -113,7 +117,7 @@ class HybridEngine:
         for n in tqdm(range(n_steps - 1), desc="SRCM (hybrid)", unit="step", disable=not progress):
             self._gillespie(X, v, time[n], time[n + 1], u)      # 1. PDE frozen
             v = rk4_step(v, dt, self.rhs)                       # 2. PDE step
-            self._clean_up_traces(X, v, u)                       # 3. traces
+            self._clean_up_sweep(X, v, u)                        # 3. clean-up sweep
             X_out[..., n + 1], v_out[..., n + 1], b_out[..., n + 1] = X, v, self.balance
         return time, X_out, v_out, b_out
 
@@ -121,7 +125,7 @@ class HybridEngine:
     # 1. Gillespie on [t, t_end) with the PDE frozen
     # ------------------------------------------------------------------
     # Propensities sit in one vector, in blocks of K (one entry per compartment):
-    #   [ jumps of species 0..n-1 | PDE->particle 0..n-1 | particle->PDE 0..n-1 | channels ]
+    #   [ jumps 0..n-1 | continuous-to-particle 0..n-1 | particle-to-continuous 0..n-1 | channels ]
     # Every event is drawn and applied in the compiled loop kern.gillespie_interval;
     # after an event only the compartments it touched are refreshed (kern.refresh).
 
@@ -144,71 +148,73 @@ class HybridEngine:
                 u.refill()
 
     # ------------------------------------------------------------------
-    # Conversion: the capped removal and balanced conversion (see _kernels.py)
+    # Conversion: capped direct conversion and the conversion balance (see _kernels.py)
     # ------------------------------------------------------------------
     def _capped_removal(self, v, s: int, k: int) -> float:
-        """Take min(1/h, max(v_j, 0)) from each PDE cell of compartment k; return the mass
-        taken, M in [0, 1]. No cell goes negative."""
+        """Capped direct conversion (eq. removal): take delta_j = min(1/h, v_j) from each
+        cell of compartment k; return the mass removed, rho_k <= 1. No cell goes negative."""
         return kern.capped_removal(v, s, k, self.d.P, self.inv_h, self.d.dx)
 
-    def _balanced(self, s: int, k: int, M: float, u: float) -> int:
-        """Balanced conversion: particles to make (0 or 1) for PDE mass M just taken."""
-        return kern.balanced(self.balance, s, k, M, u)
+    def _balanced(self, s: int, k: int, rho: float, u: float) -> int:
+        """Credit rho to the conversion balance and emit C in {0, 1} particles (eq. balanced)."""
+        return kern.balanced(self.balance, s, k, rho, u)
 
     # ------------------------------------------------------------------
-    # 3. Trace clean-up (no-push)
+    # 3. The clean-up sweep over continuous sub-particle mass
     # ------------------------------------------------------------------
-    def _clean_up_traces(self, X, v, u: kern.Uniforms) -> None:
-        """Resolve every trace: 0 < Y_k < 1 where N_k < Theta_cd, cleaned species only.
-        Traces and Y are found once, before any is resolved (resolving one never
-        creates or changes another)."""
-        if not self.cleaned.any():
+    def _clean_up_sweep(self, X, v, u: kern.Uniforms) -> None:
+        """After the PDE step, convert the continuous sub-particle mass (CSM) of every pair
+        (i, k) with i marked, 0 < Y_k < 1 and N_k < Theta_cd (eq. cleanup). The pairs and
+        the masses Y are taken once, at the start of the sweep; converting one pair never
+        makes another eligible or changes it."""
+        if not self.marked.any():
             return
         Y = self.d.compartment_mass(v)
         N = X.astype(float, copy=False) + Y
-        trace = self.cleaned[:, None] & (N < self.theta_cd[:, None]) & (Y > 0.0) & (Y < 1.0)
+        eligible = self.marked[:, None] & (N < self.theta_cd[:, None]) & (Y > 0.0) & (Y < 1.0)
         for s in range(self.n):
             for k in range(self.d.K):
-                if trace[s, k]:
-                    self._no_push(X, v, s, k, Y, u)
+                if eligible[s, k]:
+                    self._convert_csm(X, v, s, k, Y, u)
 
-    def _no_push(self, X, v, s: int, k: int, Y, u: kern.Uniforms) -> None:
-        """Resolve the trace of species s in compartment k without moving its centre
-        of mass (on average).
+    def _convert_csm(self, X, v, s: int, k: int, Y, u: kern.Uniforms) -> None:
+        """Convert the CSM of species s in compartment k, preserving its first moment.
 
-        A particle counts as sitting at the compartment centre x_k, so turning a
-        trace that leans off-centre into a particle would push its mass by up to h/2.
-        Let the trace's centre of mass be beta*h from x_k.
+        Particles are counted at the compartment centre x_k, so converting mass whose
+        centroid eta_k is off-centre would shift it by up to h/2. Let s_k be the side
+        eta_k lies on and l = k + s_k the neighbour on that side.
 
-        Case A (it leans towards a neighbour with Y >= 1): remove all of the trace's
-        mass Y_k; make a particle with balanced conversion of Y_k (1 - beta); hand
-        Y_k beta back to that neighbour's PDE cells. Mass and centre of mass are
-        kept on average (exactly, counting the balance).
-        Cases B and C (no lean, or no PDE neighbour on that side): an ordinary
-        PDE -> particle conversion in compartment k.
+        Split (eq. lever), if l is in the domain and Y_l >= 1 at the start of the sweep:
+        remove the whole profile Y_k, hand zeta_k = Y_k |eta_k - x_k| / h back to the
+        continuous field of l (spread uniformly), and credit p_k = Y_k - zeta_k for
+        conversion in k. Mass and first moment are kept exactly, counting the balance.
+        Otherwise (centred profile, neighbour outside the domain or with Y_l < 1):
+        capped direct conversion in k, as for ordinary conversion.
         """
         d, P = self.d, self.d.P
         B = d.cells(k)
-        v_trace = np.maximum(v[s, B], 0.0)
-        mass_per_cell = v_trace * d.dx
+        profile = np.maximum(v[s, B], 0.0)
+        mass_per_cell = profile * d.dx
         Y_k = float(mass_per_cell.sum())
         if Y_k <= 0.0:
             return
-        xbar = float(mass_per_cell @ ((np.arange(P) + 0.5) / P)) / Y_k  # in units of h; x_k = 1/2
+        eta = float(mass_per_cell @ ((np.arange(P) + 0.5) / P)) / Y_k  # centroid, units of h; x_k = 1/2
         neighbour = -1
-        if xbar < 0.5 and k > 0 and Y[s, k - 1] >= 1.0:
-            neighbour, beta = k - 1, 0.5 - xbar
-        elif xbar > 0.5 and k < d.K - 1 and Y[s, k + 1] >= 1.0:
-            neighbour, beta = k + 1, xbar - 0.5
+        if eta < 0.5 and k > 0 and Y[s, k - 1] >= 1.0:
+            neighbour, offset = k - 1, 0.5 - eta          # offset = |eta_k - x_k| / h
+        elif eta > 0.5 and k < d.K - 1 and Y[s, k + 1] >= 1.0:
+            neighbour, offset = k + 1, eta - 0.5
 
-        if neighbour < 0:                          # Cases B and C
-            M = self._capped_removal(v, s, k)
-            r = u.take() if M > 0.0 else 1.0
-            X[s, k] += self._balanced(s, k, M, r)
+        if neighbour < 0:                                 # capped direct conversion
+            rho = self._capped_removal(v, s, k)
+            r = u.take() if rho > 0.0 else 1.0
+            X[s, k] += self._balanced(s, k, rho, r)
             return
 
-        p = 1.0 - beta                             # Case A
-        v[s, B] -= v_trace
-        X[s, k] += self._balanced(s, k, Y_k * p, u.take())
-        handed_back = Y_k * (1.0 - p)              # = Y_k beta
-        v[s, d.cells(neighbour)] += handed_back / (P * d.dx)
+        # The split. p_k and zeta_k are computed as Y_k (1 - offset) and Y_k (1 - (1 - offset)),
+        # the same floating-point operations as srcm 1.7.1, so runs stay bit-identical.
+        keep = 1.0 - offset
+        v[s, B] -= profile
+        X[s, k] += self._balanced(s, k, Y_k * keep, u.take())     # credit p_k
+        zeta = Y_k * (1.0 - keep)                                  # zeta_k
+        v[s, d.cells(neighbour)] += zeta / (P * d.dx)

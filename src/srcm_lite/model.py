@@ -36,8 +36,9 @@ from .results import Results
 from .ssa import SSAEngine
 
 _METHOD_ONLY = (
-    "srcm-lite runs the method with its current settings (balanced conversion, no-push "
-    "trace clean-up, Jacobian rule); earlier and experimental rules are not included."
+    "srcm-lite runs the method with its current settings (the conversion balance, the "
+    "clean-up sweep with first-moment splits, the Jacobian rule); earlier and experimental "
+    "rules are not included."
 )
 
 
@@ -96,7 +97,8 @@ class SRCMModel:
         return self
 
     def cleanup(self, *, enable: bool = True, **other: Any) -> "SRCMModel":
-        """Trace clean-up for the species the Jacobian rule picks: on (default) or off."""
+        """The clean-up sweep over continuous sub-particle mass, for the species marked by the
+        Jacobian rule: on (default) or off."""
         if other:
             raise TypeError(f"cleanup() got {sorted(other)}. {_METHOD_ONLY}")
         self._cleanup = bool(enable)
@@ -215,18 +217,18 @@ class SRCMModel:
             raise ValueError(f"no value given in rates(...) for {missing}")
 
         # Jacobian rule, from the initial total density in each compartment
-        cleaned, lam = [], None
+        marked, Lam = [], None
         if self._cleanup:
             start = (X0.astype(float) + d.compartment_mass(v0)) / d.h
-            cleaned, info = growing_species(f, dict(self._rates), self.species, start)
-            lam = info["lambda_max"]
+            marked, info = growing_species(f, dict(self._rates), self.species, start)
+            Lam = info["Lambda"]
         meta.update({
             "thresholds": {s: [float(theta_cd[i]), float(theta_dc[i])] for i, s in enumerate(self.species)},
             "gamma": {s: float(gamma[i]) for i, s in enumerate(self.species)},
-            "cleanup": {"enabled": self._cleanup, "species": cleaned, "lambda_max": lam},
+            "cleanup": {"enabled": self._cleanup, "marked": marked, "Lambda": Lam},
         })
         return HybridEngine(d, self.species, D, channels, dict(self._rates), f, theta_cd, theta_dc,
-                            gamma, np.array([s in cleaned for s in self.species]))
+                            gamma, np.array([s in marked for s in self.species]))
 
     def _thresholds(self):
         thr, n = self._threshold, len(self.species)

@@ -8,11 +8,11 @@ from srcm_lite.hybrid import HybridEngine
 from srcm_lite.pde import reaction_terms
 
 
-def engine(K=4, P=4, cleaned=True, theta=(25.0, 35.0)):
+def engine(K=4, P=4, marked=True, theta=(25.0, 35.0)):
     d = Domain(L=float(K), K=K, P=P)  # h = 1, dx = 1/P
     f = reaction_terms(lambda U, r: (np.zeros_like(U),), 1)
     return HybridEngine(d, ["U"], np.array([0.1]), [], {}, f, [theta[0]], [theta[1]], [1.0],
-                        np.array([cleaned]))
+                        np.array([marked]))
 
 
 def moments(e, X, v):
@@ -24,7 +24,7 @@ def moments(e, X, v):
     return mass, mu
 
 
-def test_capped_removal_takes_at_most_one_particle_and_never_goes_negative():
+def test_capped_direct_conversion_takes_at_most_one_particle_and_never_goes_negative():
     e = engine()
     v = np.array([[2.0, 0.3, -0.1, 1.0] + [0.0] * 12])
     M = e._capped_removal(v, 0, 0)
@@ -35,7 +35,7 @@ def test_capped_removal_takes_at_most_one_particle_and_never_goes_negative():
 
 
 @pytest.mark.parametrize("M", [0.3, 0.7, 1.0])
-def test_balanced_conversion_keeps_the_balance_below_one(M):
+def test_conversion_balance_stays_below_one(M):
     e = engine()
     rng = np.random.default_rng(0)
     made = taken = 0.0
@@ -46,22 +46,22 @@ def test_balanced_conversion_keeps_the_balance_below_one(M):
     assert made + e.balance[0, 0] == pytest.approx(taken)  # mass taken = made + balance
 
 
-def test_no_push_case_A_keeps_mass_and_centre_of_mass_exactly():
+def test_split_keeps_mass_and_first_moment_exactly():
     e = engine()
     X = np.zeros((1, 4), dtype=int)
     v = np.zeros((1, 16))
-    v[0, 0:4] = 2.0        # compartment 0: Y = 2 >= 1, the PDE side
-    v[0, 4] = 1.2          # compartment 1: a trace of mass 0.3, leaning left
+    v[0, 0:4] = 2.0        # compartment 0: Y = 2 >= 1, so it can receive a split
+    v[0, 4] = 1.2          # compartment 1: CSM of mass 0.3, centroid left of centre
     Y = e.d.compartment_mass(v)
     before = moments(e, X, v)
-    e._no_push(X, v, 0, 1, Y, Uniforms(np.random.default_rng(3)))
+    e._convert_csm(X, v, 0, 1, Y, Uniforms(np.random.default_rng(3)))
     after = moments(e, X, v)
     assert after[0] == pytest.approx(before[0], abs=1e-12)
     assert after[1] == pytest.approx(before[1], abs=1e-12)
-    assert np.all(v[0, 4:8] == 0.0)  # the trace is gone
+    assert np.all(v[0, 4:8] == 0.0)  # the whole profile was removed
 
 
-def test_closed_system_conserves_particles_plus_pde_plus_balance():
+def test_closed_system_conserves_particles_plus_continuous_mass_plus_balance():
     from srcm_lite import SRCMModel
     from systems import CASES
     build, kw = CASES["diffusion"]
@@ -71,8 +71,8 @@ def test_closed_system_conserves_particles_plus_pde_plus_balance():
     assert np.abs(res.balance).max() < 1.0
 
 
-def test_particle_to_pde_and_back_change_nothing_on_average():
-    """A particle -> PDE event adds exactly one particle's worth of mass, centred on x_k."""
+def test_particle_to_continuous_adds_one_particle_centred_on_the_compartment():
+    """A particle-to-continuous event adds exactly one particle's worth of mass, centred on x_k."""
     e = engine()
     v = np.zeros((1, 16))
     v[0, e.d.cells(2)] += e.inv_h

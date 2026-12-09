@@ -11,23 +11,30 @@ package `srcm`, not public) is where 2D, the web front end and experimental rule
 **srcm-lite is meant to be read and explained**: the compiled loops are plain array loops that
 mirror the method step by step, and `NUMBA_DISABLE_JIT=1` runs them as Python.
 
-## Method in one paragraph
+## Method in one paragraph (names as in the paper, draft 12)
 
-Each species is particles X_k per compartment (width h = L/K) and a PDE density v_j on
-P cells per compartment (dx = h/P). Y_k = PDE mass in k, N_k = X_k + Y_k. Every dt:
-(1) Gillespie with the PDE frozen: jumps (rate D/h² each way), particle→PDE where
-N_k > Θ_dc (rate γX_k), PDE→particle where N_k < Θ_cd (rate γY_k; capped removal then
-balanced conversion), hybrid reaction channels; (2) one RK4 step of the PDE;
-(3) no-push resolution of traces (0 < Y_k < 1, N_k < Θ_cd) for the species the
-Jacobian rule picked from the initial state.
+Each species has particles X_k per compartment (width h = L/K) and a continuous profile v_j
+on P fine cells per compartment (dx = h/P). Y_k = continuous mass in k, N_k = X_k + Y_k.
+Every dt: (1) a stochastic interval with the profiles frozen: jumps (rate D/h² each way),
+ordinary conversion (particle-to-continuous at rate γX_k while N_k > Θ_dc;
+continuous-to-particle at rate γY_k while N_k < Θ_cd, by capped direct conversion and then
+the conversion balance), reaction channels; (2) one RK4 step of the PDE; (3) the clean-up
+sweep over continuous sub-particle mass (CSM: 0 < Y_k < 1, N_k < Θ_cd) of the species marked
+by the Jacobian rule: a first-moment-preserving split to a neighbour with Y ≥ 1, otherwise
+capped direct conversion.
+
+Vocabulary to use (and not to use): CSM, not "trace"; the split, not "no-push"; the conversion
+balance, not "balanced conversion"; capped direct conversion (mass removed ρ_k); marked species
+(the set M), not "cleaned"; candidate backgrounds, absent species Z, J(u_0), Λ(u_0).
 
 ## Files
 
 | File | Responsibility |
 |---|---|
-| `hybrid.py` | `HybridEngine`: the run loop, Gillespie interval, `_refresh` (propensities of one compartment), `_jump`, `_capped_removal`, `_balanced`, `_clean_up_traces`, `_no_push`. **The method.** |
+| `hybrid.py` | `HybridEngine`: the run loop, `_gillespie` (calls the kernel), `_capped_removal`, `_balanced`, `_clean_up_sweep`, `_convert_csm` (the split). **The method.** |
+| `_kernels.py` | numba loops: `gillespie_interval`, `refresh`, `capped_removal`, `balanced`, `ssa_run`; `Uniforms`, `range_sum`. |
 | `reactions.py` | `Reaction`, `Channel`, `channels_for`: split each reaction into hybrid channels (DD/DC/CD), state changes, propensities. |
-| `cleanup.py` | Jacobian rule (`growing_species`). |
+| `cleanup.py` | Jacobian rule (`growing_species`, `restricted_jacobian`). |
 | `pde.py` | Laplacian stencil, RK4, user-RHS wrapper, pure PDE run. |
 | `ssa.py` | Pure SSA reference (`SSAEngine`). |
 | `model.py` | `SRCMModel` builder + `run()` (modes hybrid/ssa/pde; outputs single/mean/trajectories/final). |
@@ -36,22 +43,22 @@ Jacobian rule picked from the initial state.
 | `analysis.py`, `plotting.py`, `animation.py` | front/wavespeed, HDE; paper figures; mp4/gif animation. |
 | `verification/` | `systems.py` (shared test systems), `compare_with_srcm.py`. |
 
-Propensity vector layout (both must match srcm exactly): blocks of K,
-`[jumps s | PDE→particle s | particle→PDE s | channels r]`. Channel order = reaction
-order, then DD, DC(, CD) within a reaction.
+Propensity vector layout (must match srcm exactly): blocks of K,
+`[jumps s | continuous-to-particle s | particle-to-continuous s | channels r]`. Channel order =
+reaction order, then DD, DC(, CD) within a reaction.
 
 ## Contracts
 
-1. **Bit-identical to srcm 1.7.1 (the version it was built from; later srcm versions are not the reference).** Same seed ⇒ same particles, PDE, balance at every
-   step. This is the main evidence of correctness. It depends on: the RNG draw order
-   (r1, r2, then one uniform for a jump or a PDE→particle event; no-push draws only as
-   in `_no_push`), the propensity layout, and the exact float arithmetic of the PDE,
-   capped removal, balance and no-push. Any edit that changes these must be made in
-   srcm too, or it breaks the comparison.
-2. **Conservation.** Particles + PDE mass + balance is conserved exactly by
-   conversions and no-push (closed systems: to round-off). |balance| < 1.
-3. **Never negative.** Capped removal takes min(1/h, max(v_j, 0)) per cell; channels
-   that take PDE mass fire only where every cell holds ≥ 1/h.
+1. **Bit-identical to srcm 1.7.1 (the main project's version used for the paper).** Same seed ⇒
+   same particles, continuous profiles and balances at every step. This is the main evidence of
+   correctness. It depends on: the RNG draw order (r1, r2, then one uniform for a jump or a
+   continuous-to-particle event; the split draws only as in `_convert_csm`), the propensity
+   layout, and the exact float arithmetic of the PDE, capped direct conversion, the balance and
+   the split.
+2. **Conservation.** Particles + continuous mass + balances is conserved exactly by conversion
+   and the split (closed systems: to round-off). |b_k| < 1.
+3. **Never negative.** Capped direct conversion takes min(1/h, max(v_j, 0)) per cell; channels
+   that take continuous mass fire only where every cell holds ≥ 1/h.
 4. **PDE RHS = reaction terms only**, and no zero-order terms (they make particles).
 5. **The method's current settings only.** No developer options; refuse them with a clear error.
 

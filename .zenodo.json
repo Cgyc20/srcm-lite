@@ -1,6 +1,6 @@
 {
   "title": "srcm-lite: the Spatial Regime Conversion Method in 1D",
-  "description": "<p>srcm-lite is the 1D implementation of the Spatial Regime Conversion Method (SRCM), a hybrid stochastic–deterministic method for spatial reaction–diffusion systems, with the method's current settings: balanced conversion, no-push trace clean-up and the Jacobian rule. It includes pure SSA and pure PDE references, paper-style figures and animations, and reproduces the code used for the paper bit for bit.</p>",
+  "description": "<p>srcm-lite is a polished, lightweight version of the author's Spatial Regime Conversion Method (SRCM) research code, in 1D: a hybrid stochastic–deterministic method for spatial reaction–diffusion systems, with the Jacobian rule for selecting species, the clean-up sweep over continuous sub-particle mass with first-moment-preserving splits, and the conversion balance. It includes pure SSA and pure PDE references, paper-style figures and animations, and reproduces the code used for the paper bit for bit.</p>",
   "creators": [
     {
       "name": "Cameron, Charlie",

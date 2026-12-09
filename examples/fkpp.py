@@ -46,7 +46,7 @@ if __name__ == "__main__":
     pde, _ = model.run(mode="pde", **run)
     for name, res in [("hybrid", hybrid), ("ssa", ssa), ("pde", pde)]:
         res.save(out / f"{name}.npz")
-    print("cleaned species:", meta["cleanup"]["species"], " lambda_max:", meta["cleanup"]["lambda_max"])
+    print("marked species:", meta["cleanup"]["marked"], " Lambda:", meta["cleanup"]["Lambda"])
 
     runs = {"hybrid (SRCM)": hybrid, "pure SSA": ssa, "pure PDE": pde}
     plot_snapshots(hybrid, [0, 10, 20, 30], ssa=ssa, pde=pde).savefig(out / "snapshots.pdf")

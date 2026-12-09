@@ -133,8 +133,8 @@ def pick_event(a, a0, r):
 
 @njit(cache=True)
 def capped_removal(v, s, k, P, inv_h, dx):
-    """Take min(1/h, max(v_j, 0)) from each PDE cell of compartment k; return the mass
-    taken, M in [0, 1]. No cell goes negative."""
+    """Capped direct conversion (eq. removal): take delta_j = min(1/h, v_j) from each cell
+    of compartment k; return the mass removed, rho_k <= 1. No cell goes negative."""
     delta = np.empty(P)
     for i in range(P):
         x = v[s, k * P + i]
@@ -146,9 +146,9 @@ def capped_removal(v, s, k, P, inv_h, dx):
 
 
 @njit(cache=True)
-def balanced(balance, s, k, M, u):
-    """Balanced conversion: particles to make (0 or 1) for PDE mass M just taken."""
-    a = balance[s, k] + M
+def balanced(balance, s, k, rho, u):
+    """The conversion balance (eq. balanced): credit rho, emit C in {0, 1} particles."""
+    a = balance[s, k] + rho
     if a >= 1.0:
         C = 1
     elif a <= 0.0:
@@ -189,7 +189,7 @@ def channel_propensity(form, rate, a, b, X, Y, k, h):
 def refresh(k, X, v, Y, prop, K, P, dx, h, jump_total, gamma, theta_cd, theta_dc,
             ch_form, ch_rate, ch_a, ch_b, ch_consumes):
     """Recompute every propensity in compartment k. Layout, in blocks of K:
-    [jumps of each species | PDE->particle | particle->PDE | reaction channels]."""
+    [jumps | continuous-to-particle | particle-to-continuous | reaction channels]."""
     n = X.shape[0]
     inv_h = 1.0 / h
     for s in range(n):
@@ -263,13 +263,13 @@ def gillespie_interval(t, t_end, X, v, Y, prop, balance, u, pos, K, P, dx, h, pe
             X[s, target] += 1
             refresh(target, X, v, Y, prop, K, P, dx, h, jump_total, gamma, theta_cd, theta_dc,
                     ch_form, ch_rate, ch_a, ch_b, ch_consumes)
-        elif block < 2 * n:                              # PDE -> particle
+        elif block < 2 * n:                              # continuous-to-particle
             s = block - n
             r3 = u[pos]
             pos += 1
-            M = capped_removal(v, s, k, P, inv_h, dx)
-            X[s, k] += balanced(balance, s, k, M, r3)
-        elif block < 3 * n:                              # particle -> PDE
+            rho = capped_removal(v, s, k, P, inv_h, dx)
+            X[s, k] += balanced(balance, s, k, rho, r3)
+        elif block < 3 * n:                              # particle-to-continuous
             s = block - 2 * n
             X[s, k] -= 1
             for i in range(P):

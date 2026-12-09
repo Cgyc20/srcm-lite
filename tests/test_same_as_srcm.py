@@ -17,7 +17,7 @@ def test_identical_hybrid_runs(name, seed):
     assert np.array_equal(full.ssa, lite.ssa)
     assert np.array_equal(full.pde, lite.pde)
     assert np.array_equal(full.balance, lite.balance)
-    assert fmeta["cleanup"]["species"] == lmeta["cleanup"]["species"]
+    assert fmeta["cleanup"]["species"] == lmeta["cleanup"]["marked"]
 
 
 @pytest.mark.parametrize("name", list(CASES))

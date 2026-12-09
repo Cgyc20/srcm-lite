@@ -7,7 +7,8 @@ supervisors, Prof. Kit Yates and Dr. Cameron Smith.
 The author is responsible for:
 
 - **the method**: its theory and mathematics, including the two conversion thresholds, the
-  capped removal, balanced conversion, the no-push trace clean-up and the Jacobian rule;
+  capped direct conversion, the conversion balance, the clean-up sweep over continuous
+  sub-particle mass with its first-moment-preserving split, and the Jacobian rule;
 - **the code it comes from**: the research scripts written at the start of the PhD and the
   development code base (srcm) built from them, which produced the results in the paper;
 - **the design of srcm-lite**: what it contains, its interface (`SRCMModel` and its three

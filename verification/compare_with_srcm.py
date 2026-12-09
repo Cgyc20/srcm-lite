@@ -41,13 +41,13 @@ for name, (build, kw) in CASES.items():
         t2 = clock.time()
         same = (np.array_equal(full.ssa, lite.ssa) and np.array_equal(full.pde, lite.pde)
                 and np.array_equal(full.balance, lite.balance))
-        cleaned_same = fmeta["cleanup"]["species"] == lmeta["cleanup"]["species"]
+        marked_same = fmeta["cleanup"]["species"] == lmeta["cleanup"]["marked"]
         first_diff = ""
         if not same:
             bad = np.where(np.any(full.ssa != lite.ssa, axis=(0, 1)))[0]
             first_diff = f"(first different time index {bad[0] if bad.size else '?'})"
-        report(f"{name:24s} seed {seed}", same and cleaned_same,
-               f"cleaned={lmeta['cleanup']['species']}  srcm {t1-t0:5.1f}s  lite {t2-t1:5.1f}s {first_diff}")
+        report(f"{name:24s} seed {seed}", same and marked_same,
+               f"marked={lmeta['cleanup']['marked']}  srcm {t1-t0:5.1f}s  lite {t2-t1:5.1f}s {first_diff}")
 
 
 print("\nPure SSA, same seed: the same events as srcm, and the compiled loop equals the Python loop:")

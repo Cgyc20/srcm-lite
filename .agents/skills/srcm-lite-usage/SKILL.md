@@ -45,7 +45,7 @@ ssa, _ = model.run(mode="ssa", **common)
 pde, _ = model.run(mode="pde", **common)       # repeats ignored; deterministic
 for name, res in [("hybrid", hybrid), ("ssa", ssa), ("pde", pde)]:
     res.save(f"{out_dir}/{name}.npz")
-print(meta["cleanup"])                          # species cleaned, lambda_max
+print(meta["cleanup"])                          # marked species, Lambda
 plot_snapshots(hybrid, [0, 10, 20, 30], ssa=ssa, pde=pde).savefig(f"{out_dir}/snapshots.pdf")
 ```
 

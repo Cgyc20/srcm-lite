@@ -8,9 +8,11 @@
 > An exact stochastic particle simulation (SSA) and a deterministic PDE run side by side on
 > the same domain, and mass moves between them according to the local density. Where numbers
 > are low, the noise that sets front speeds and extinction risk is kept; where they are high,
-> the cheap PDE does the work. srcm-lite is the 1D implementation of the method with its current
-> settings: balanced conversion, the no-push trace clean-up and the Jacobian rule. It is compact
-> (about 1,800 lines of Python), numba-accelerated, tested, and written to be read.
+> the cheap PDE does the work. srcm-lite is a polished, lightweight version of the author's main
+> SRCM research code. It has the current method in full (the Jacobian rule for selecting
+> species, the clean-up sweep with first-moment-preserving splits, and the conversion balance),
+> with pure SSA and pure PDE references, figures and animations. It is compact (about 1,800 lines of Python), numba-accelerated, tested, and
+> written to be read.
 
 **Author:** Charlie Cameron ([ORCID 0009-0003-1252-1989](https://orcid.org/0009-0003-1252-1989))
 **Paper:** Cameron, C. G., Smith, C. A., & Yates, C. A. (2025). *The Spatial Regime Conversion Method.* Mathematics, 13(21), 3406. [https://doi.org/10.3390/math13213406](https://doi.org/10.3390/math13213406)
@@ -81,95 +83,93 @@ the compiled code is cached for later runs.
 
 ## How it works
 
-The domain $[0, L]$ is split into $K$ compartments of width $h = L/K$, and each compartment into
-$P$ PDE cells of width $\Delta x = h/P$. For each species, compartment $k$ holds $X_k$ particles,
-and the PDE holds a density $v_j$ on cell $j$. The PDE mass and the combined mass in compartment
-$k$ are
+The domain $[0, L]$ is split into $K$ compartments of width $h = L/K$, and each compartment
+into $P$ fine cells of width $\Delta x = h/P$ (the set $B_k$). Every species has both
+descriptions in every compartment: a particle count $X_k$ and a continuous profile $v_j$ on the
+cells. The continuous mass of compartment $k$, in particles, and its combined mass are
 
 $$
-Y_k = \Delta x \sum_{j \in B_k} v_j, \qquad N_k = X_k + Y_k ,
+Y_k = \sum_{j \in B_k} v_j\, \Delta x, \qquad N_k = X_k + Y_k .
 $$
 
-where $B_k$ is the set of $P$ cells in compartment $k$.
+### Reactions and ordinary conversion
 
-Each time step $\Delta t$ has three parts.
+Particles jump to each neighbouring compartment at rate $D/h^2$. The PDE kinetics act on the
+continuous fields; the SSA advances particle reactions and encounters between a particle and
+continuous mass. For example, $A + B \to \ldots$ at rate $\kappa$ gives channels with propensities
+$\kappa X_A X_B / h$, $\kappa X_A Y_B / h$ and $\kappa Y_A X_B / h$, and $2A \to \ldots$ gives
+$\kappa X_A (X_A - 1)/h$ and $2\kappa X_A Y_A / h$. A product of a species that took part as
+continuous mass returns to its continuous field; other products become particles.
 
-**1. Gillespie step, PDE held fixed.** Events fire with these propensities:
+Each species has two thresholds $\Theta_{cd} < \Theta_{dc}$, in particles per compartment, and
+ordinary conversion runs at rate $\gamma$:
 
 | Event | Propensity | Effect |
 |---|---|---|
-| Particle jumps left or right | $D/h^2$ each, per particle | $X_k \to X_k - 1$, $X_{k\pm1} \to X_{k\pm1} + 1$ |
-| Particle to PDE | $\gamma X_k$ if $N_k > \Theta_{dc}$ | $X_k \to X_k - 1$, $v_j \to v_j + 1/h$ for $j \in B_k$ |
-| PDE to particle | $\gamma Y_k$ if $N_k < \Theta_{cd}$ | capped removal and balanced conversion (below) |
-| Reactions | mass-action, split into channels (below) | as the reaction says |
+| Particle-to-continuous | $\gamma X_k$ while $N_k > \Theta_{dc}$ | one particle removed; density $1/h$ added to every cell of $B_k$ |
+| Continuous-to-particle | $\gamma Y_k$ while $N_k < \Theta_{cd}$ | capped direct conversion, then the conversion balance (below) |
 
-A reaction with at least one particle among its reactants fires stochastically. Reactions among
-PDE mass alone are in the PDE. For example, $2A \to \ldots$ at rate $r$ splits into a
-particle–particle channel at rate $r X_A (X_A - 1)/h$ and a particle–PDE channel at rate
-$2 r X_A Y_A / h$; $A + B \to \ldots$ splits into three channels with rates $r X_A X_B / h$,
-$r X_A Y_B / h$ and $r Y_A X_B / h$.
-
-**2. One RK4 step of the PDE**
+Between the thresholds neither direction is active. Capped direct conversion takes from each cell
+what it holds, up to one particle's worth of density, so no cell goes negative:
 
 $$
-\partial_t v = D\, \partial_{xx} v + f(v),
+\delta_j = \min\!\left(\tfrac{1}{h},\, v_j\right), \qquad
+v_j \leftarrow v_j - \delta_j \quad (j \in B_k), \qquad
+\rho_k = \sum_{j \in B_k} \delta_j\, \Delta x \le 1 .
 $$
 
-with the three-point stencil for $\partial_{xx}$. You supply only the reaction terms $f$.
+### Three rules for a general reaction network
 
-**3. Trace clean-up.** A *trace* is a compartment with $N_k < \Theta_{cd}$ and $0 < Y_k < 1$:
-less than one particle's worth of PDE mass in a particle region, typically just ahead of a
-front. Left alone, the PDE grows these traces and drags the front forward at the mean-field
-speed. Each trace is resolved after the PDE step (see the no-push rule below).
-
-### Conversion: capped removal and balanced conversion
-
-When PDE mass converts to a particle in compartment $k$, each cell gives up at most one
-particle's worth of density, and never goes negative:
+**Which species to clean up: the Jacobian rule.** Diffusion carries continuous mass ahead of the
+particles, and the PDE kinetics can grow it there. When $0 < Y_k < 1$ the continuous component is
+*continuous sub-particle mass* (CSM). To decide which species need treating, take each
+compartment's initial state $\mathbf u_0$ with a set $\mathcal Z$ of species made absent (the
+*candidate backgrounds*), and linearise the reaction terms about the absent species:
 
 $$
-\delta_j = \min\!\left(\tfrac{1}{h},\, \max(v_j, 0)\right), \qquad
-v_j \to v_j - \delta_j, \qquad M = \Delta x \sum_{j \in B_k} \delta_j \in [0, 1].
+J_{ij}(\mathbf u_0) = \left.\frac{\partial f^{(i)}}{\partial u^{(j)}}\right|_{\mathbf u = \mathbf u_0},
+\quad i, j \in \mathcal Z, \qquad
+\Lambda(\mathbf u_0) = \max_{\lambda \in \sigma(\mathbf J(\mathbf u_0))} \operatorname{Re}\lambda .
 $$
 
-Whether a particle is made is decided by **balanced conversion**. Each compartment keeps a
-balance $b_k$ (PDE mass taken minus particles made). With $a = b_k + M$,
+If $\Lambda(\mathbf u_0) > 0$, the absent species in the growing eigenspace are *marked*. So the
+Fisher–KPP species is marked, the infected in an SIS wave with $R_0 > 1$ is marked, and pure
+diffusion or decay never is. Immediately after each PDE step, a *clean-up sweep* converts the CSM
+of every marked species in every compartment with $0 < Y_k < 1$ and $N_k < \Theta_{cd}$.
+
+**Where to put the converted mass: the split.** Particles are counted at the compartment centre
+$x_k$, so converting mass whose centroid $\eta_k$ is off-centre shifts it by up to $h/2$; at the
+leading edge of a front this pushes mass forward. If the profile leans towards a neighbour
+$\ell = k \pm 1$ holding $Y_\ell \ge 1$, the sweep removes the whole profile and splits it between
+$x_k$ and $x_\ell$ so that mass and first moment are both kept:
 
 $$
-C = \begin{cases} 1 & a \ge 1, \\ 0 & a \le 0, \\ 1 \text{ with probability } a & \text{otherwise,} \end{cases}
-\qquad X_k \to X_k + C, \qquad b_k \to a - C .
+\zeta_k = Y_k \frac{|\eta_k - x_k|}{h}, \qquad p_k = Y_k - \zeta_k, \qquad p_k x_k + \zeta_k x_\ell = Y_k \eta_k .
 $$
 
-Particles + PDE + balance is then conserved exactly, and $|b_k| < 1$: a single run never
-drifts more than one particle per compartment from the true mass.
+$\zeta_k$ is added to the continuous field of $\ell$ and $p_k$ is credited for conversion in $k$.
+Otherwise the sweep applies capped direct conversion.
 
-### Trace clean-up: the no-push rule
-
-A particle has no position within its compartment; it counts as sitting at the centre $x_k$.
-If a trace's centre of mass sits at $x_k - \beta h$ (leaning towards a neighbour that holds at
-least one particle's worth of PDE mass, $0 \le \beta \le 1/2$), the trace is resolved by
-
-- removing all of its mass $Y_k$,
-- making a particle by balanced conversion of $Y_k (1 - \beta)$,
-- handing the remaining $Y_k \beta$ back to that neighbour's PDE cells.
-
-This keeps both the mass and the centre of mass (exactly, counting the balance), so resolving
-traces does not push the front forward. A trace with no such neighbour is converted in place
-as above.
-
-### Which species are cleaned: the Jacobian rule
-
-Only species whose traces the PDE would grow are cleaned. From each compartment's initial state,
-set a group $Z$ of species to zero, keep the others at their levels $u^*$, and linearise the
-reaction terms about $u_Z = 0$:
+**How many particles to emit: the conversion balance.** With $\rho_k$ the mass credited for
+conversion ($\rho_k$ above, or $p_k$ for a split), each compartment keeps a balance $b_k$, initially
+zero. With $\tilde b = b_k + \rho_k$ and $U \sim \mathrm{Unif}(0, 1)$,
 
 $$
-\frac{dw}{dt} = J_{ZZ}(u^*)\, w .
+C = \begin{cases} 1, & \tilde b \ge 1, \\ \mathbf 1\{U < \tilde b\}, & 0 < \tilde b < 1, \\ 0, & \tilde b \le 0, \end{cases}
+\qquad X_k \leftarrow X_k + C, \qquad b_k \leftarrow \tilde b - C .
 $$
 
-If $J_{ZZ}$ has an eigenvalue with positive real part, the species in its eigenspace are cleaned.
-So FKPP growth is cleaned, an SIS epidemic with $R_0 > 1$ is cleaned and one with $R_0 < 1$ is not,
-and pure diffusion or decay never is.
+The balance stays in $(-1, 1)$, and particles + continuous mass + balances is conserved exactly.
+Independent stochastic rounding (one particle with probability $\rho_k$) would instead let the
+mass error of a run grow without bound.
+
+### One time step
+
+1. **Stochastic interval**, continuous profiles frozen: jumps, reactions and ordinary conversion.
+2. **One PDE step** (RK4, three-point Laplacian):
+   $\partial_t v = D\,\partial_{xx} v + f(v)$. You supply only the reaction terms $f$.
+3. **Clean-up sweep** over the CSM of the marked species: a split where a neighbour qualifies,
+   capped direct conversion otherwise, then the conversion balance.
 
 ## API
 
@@ -179,7 +179,7 @@ and pure diffusion or decay never is.
 | `.diffusion(U=D)`, `.rates(k=...)`, `.reaction(reactants, products, rate="k")` | the reaction network (orders 0–2) |
 | `.conversion(threshold=..., rate=γ)` | per species, one threshold or `[Θ_cd, Θ_dc]`, in particles per compartment |
 | `.pde(fn)` | `fn(U, V, ..., rates)` returns the reaction terms $f$, one array per species |
-| `.cleanup(enable=True)` | the trace clean-up (on by default) |
+| `.cleanup(enable=True)` | the clean-up sweep for the marked species (on by default) |
 | `.run(mode, L, K, pde_multiple=4, total_time, dt, init_counts, init_pde=None, repeats=1, output="single", seed=0, parallel=False, progress=True)` | `mode`: `"hybrid"`, `"ssa"`, `"pde"`; `output`: `"single"`, `"mean"`, `"trajectories"`, `"final"`; repeat $i$ uses seed `seed + i` |
 | `Results` | `.time`, `.ssa` (species, K, T), `.pde` (species, K·P, T), `.balance`, `.mass()`, `.density()`, `.total()`, `.save(path)`; `srcm_lite.load(path)` |
 | `srcm_lite.plotting` | `plot_snapshots`, `plot_wavespeed`, `plot_total_mass`, `plot_hde` |
@@ -214,7 +214,7 @@ python examples/diffusion.py --repeats 50 --out results/diffusion  # the simples
 
 ```
 src/srcm_lite/
-  hybrid.py      the method: the time step, conversion, balanced conversion, no-push
+  hybrid.py      the method: the time step, ordinary conversion, the clean-up sweep and split
   reactions.py   how each reaction splits into particle and PDE channels
   cleanup.py     the Jacobian rule
   pde.py         Laplacian, RK4, the pure PDE
@@ -230,30 +230,33 @@ ordinary Python and step through them in a debugger.
 
 ## Performance
 
-The Gillespie loops of both the hybrid and the pure SSA are compiled with numba. Random numbers
+The stochastic loops of both the hybrid and the pure SSA are compiled with numba. Random numbers
 are drawn in blocks from numpy's generator, which gives exactly the same sequence as drawing them
-one at a time, so compiling changes the speed and nothing else. Single runs of an FKPP front
-(K = 100 compartments, T = 25), against the author's development code (srcm v1.7.1, also numba):
+one at a time, so compiling changes the speed and nothing else.
 
-| Population per compartment | Mode | srcm v1.7.1 | srcm-lite |
+The hybrid saves time by handling dense regions with the PDE, so its advantage over the pure SSA
+grows with the population. Mean time per run for a Fisher–KPP front (K = 100 compartments,
+T = 25, thresholds at 60% and 80% of the carrying capacity, 3 runs each):
+
+| Carrying capacity (particles per compartment) | Pure SSA | SRCM | Speed-up |
 |---|---|---|---|
-| 200 | hybrid | 0.36 s | 0.14 s |
-| 1000 | hybrid | 0.92 s | 0.18 s |
-| 200 | pure SSA | 1.80 s | 0.10 s |
-| 1000 | pure SSA | 9.98 s | 0.58 s |
+| 50 | 0.03 s | 0.15 s | 0.2× |
+| 200 | 0.15 s | 0.16 s | 0.9× |
+| 1000 | 0.86 s | 0.24 s | 3.5× |
+| 5000 | 4.39 s | 0.52 s | 8.4× |
 
-At 1000 particles per compartment the hybrid is about three times faster than the pure SSA here;
-the gap grows with the population, since the bulk of the population is handled by the PDE.
-Ensembles run in parallel across cores with `parallel=True`.
+At small populations little mass converts, and the PDE step and bookkeeping cost more than they
+save, so the pure SSA is faster. Ensembles run in parallel across cores with `parallel=True`.
 
 ## Verification
 
 `pytest` runs 38 tests: the method's claims on hand-built states (conservation of particles +
-PDE + balance, no-push keeps the centre of mass, the capped removal never goes negative),
+continuous mass + balance, the split keeps mass and first moment, capped direct conversion never
+goes negative),
 results known exactly (decay, diffusion, the production–degradation steady state), and the
 Jacobian rule on standard systems.
 
-The results in the paper were produced with the author's development code (srcm v1.7.1).
+The results in the paper were produced with the main SRCM project (srcm v1.7.1).
 srcm-lite gives **bit-identical runs** to it for the same random seed: every particle count,
 PDE value and balance at every step, for six test systems. The comparison is in
 [`verification/`](verification/).
@@ -271,13 +274,22 @@ PDE value and balance at every step, for six test systems. The comparison is in
 - **The hybrid is not always faster than the SSA.** At low populations little mass converts,
   and the PDE and bookkeeping cost more than they save. Time both on your system.
 
-## Beyond 1D
+## The main SRCM project
 
-srcm-lite is the 1D model with the method's current settings, and is the code to use and cite.
-I also work on a much larger SRCM project with many more capabilities: 2D domains,
-numba-accelerated solvers, a web front end for running and comparing simulations without code,
-accuracy and analysis tools, and earlier and experimental conversion rules for comparison. It is
-more of a hobby project and is not public, but if you are interested, please get in touch:
+srcm-lite is a polished, lightweight version of the author's main SRCM project. It contains
+all of the current research: the method as published, in 1D, with everything needed to run,
+compare and analyse simulations.
+
+The main project is a working research code base. It is where the method is developed and
+tested, so it also carries a lot that most users do not need: earlier and experimental
+conversion rules, development tooling, and work in progress. It also offers capabilities
+beyond srcm-lite, including:
+
+- **2D** domains;
+- a **web front end** for setting up, running, animating and comparing simulations without code;
+- further **analysis tools**, such as accuracy (HDE) comparisons and run management.
+
+It is not public, but if you are interested in any of this, please get in touch:
 [cgyc20@bath.ac.uk](mailto:cgyc20@bath.ac.uk).
 
 ## Citing SRCM
