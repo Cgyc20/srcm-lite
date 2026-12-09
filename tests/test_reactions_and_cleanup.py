@@ -5,31 +5,31 @@ import pytest
 from srcm_lite import SRCMModel
 from srcm_lite.cleanup import growing_species
 from srcm_lite.pde import reaction_terms
-from srcm_lite.reactions import PARTICLE, PDE, Reaction, channels_for
+from srcm_lite.reactions import CONTINUOUS, PARTICLE, Reaction, channels_for
 
 IDX = {"A": 0, "B": 1}
 
 
 def changes(rx):
-    return [(ch.form, set(ch.change), ch.consumes) for ch in channels_for(rx, IDX)]
+    return [(ch.kind, set(ch.change), ch.takes_continuous) for ch in channels_for(rx, IDX)]
 
 
 def test_first_order():
-    assert changes(Reaction({"A": 1}, {"A": 2}, "r")) == [("first", {(PARTICLE, 0, 1)}, -1)]
+    assert changes(Reaction({"A": 1}, {"A": 2}, "r")) == [("first_order", {(PARTICLE, 0, 1)}, -1)]
 
 
 def test_two_A_to_A():
     assert changes(Reaction({"A": 2}, {"A": 1}, "r")) == [
-        ("DD_same", {(PARTICLE, 0, -1)}, -1),
-        ("DC_same", {(PARTICLE, 0, -1)}, -1),   # the PDE copy of A is kept
+        ("same_two_particles", {(PARTICLE, 0, -1)}, -1),
+        ("same_mixed", {(PARTICLE, 0, -1)}, -1),   # the continuous A is kept
     ]
 
 
 def test_A_plus_B_to_2B_puts_each_product_back_in_its_regime():
     assert changes(Reaction({"A": 1, "B": 1}, {"B": 2}, "r")) == [
-        ("DD", {(PARTICLE, 0, -1), (PARTICLE, 1, 1)}, -1),
-        ("DC", {(PARTICLE, 0, -1), (PDE, 1, 1)}, -1),
-        ("CD", {(PDE, 0, -1), (PARTICLE, 1, 1)}, 0),   # takes PDE mass of A
+        ("two_particles", {(PARTICLE, 0, -1), (PARTICLE, 1, 1)}, -1),
+        ("particle_continuous", {(PARTICLE, 0, -1), (CONTINUOUS, 1, 1)}, -1),
+        ("continuous_particle", {(CONTINUOUS, 0, -1), (PARTICLE, 1, 1)}, 0),   # takes continuous A
     ]
 
 

@@ -1,8 +1,8 @@
 """The 1D domain.
 
-The interval [0, L] is split into K compartments of width h = L/K (where
-particles live), and each compartment into P PDE cells of width dx = h/P
-(where the PDE lives). Compartment k covers PDE cells k*P, ..., k*P + P - 1.
+The interval [0, L] is split into K compartments of width h = L/K, where particle counts
+are kept, and each compartment into P fine cells of width dx = h/P, where the continuous
+profile (the PDE) lives. Compartment k covers fine cells k*P, ..., k*P + P - 1 (the set B_k).
 """
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ import numpy as np
 class Domain:
     L: float                      # domain length
     K: int                        # number of compartments
-    P: int = 4                    # PDE cells per compartment
+    P: int = 4                    # fine cells per compartment (pde_multiple)
     boundary: str = "zero-flux"   # "zero-flux" or "periodic"
 
     def __post_init__(self) -> None:
@@ -35,20 +35,20 @@ class Domain:
 
     @property
     def n_pde(self) -> int:
-        """Number of PDE cells."""
+        """Number of fine cells, K * P."""
         return self.K * self.P
 
     @property
     def dx(self) -> float:
-        """PDE cell width."""
+        """Fine-cell width, dx = h / P."""
         return self.L / self.n_pde
 
     def cells(self, k: int) -> slice:
-        """The PDE cells of compartment k."""
+        """The fine cells of compartment k (the set B_k)."""
         return slice(k * self.P, (k + 1) * self.P)
 
     def compartment_mass(self, v: np.ndarray) -> np.ndarray:
-        """PDE mass in each compartment, Y_k = sum of v over its cells times dx.
+        """Continuous mass of each compartment, Y_k = (sum of v over its cells) * dx.
         v has shape (n_species, n_pde); the result (n_species, K)."""
         return v.reshape(v.shape[0], self.K, self.P).sum(axis=2) * self.dx
 
@@ -59,7 +59,7 @@ class Domain:
 
     @property
     def x_cells(self) -> np.ndarray:
-        """PDE cell centres."""
+        """Fine-cell centres."""
         return (np.arange(self.n_pde) + 0.5) * self.dx
 
     def to_dict(self) -> dict:

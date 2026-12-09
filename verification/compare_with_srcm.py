@@ -54,50 +54,50 @@ print("\nPure SSA, same seed: the same events as srcm, and the compiled loop equ
 
 
 def lite_ssa_post_event(engine, X0, total_time, dt, seed, before=False):
-    """srcm-lite's SSA event loop in plain Python (same propensities and draws). Records as
-    srcm does, the state after the event that passes each grid time, or with before=True
-    as srcm-lite does, the state just before it."""
-    from srcm_lite import _kernels as kern
+    """srcm-lite's SSA event loop in plain Python (same propensities and random draws).
+    Records as srcm does, the state after the event that passes each grid time, or with
+    before=True as srcm-lite does, the state just before it."""
+    from srcm_lite import _kernels as kernels
     rng = np.random.default_rng(seed)
-    n, K, h = engine.n, engine.d.K, engine.d.h
+    n, K, h = engine.n_species, engine.domain.K, engine.domain.h
+    params, reactions = engine.params, engine.reactions
     X = np.asarray(X0).astype(np.int64).copy()
     n_steps = int(np.floor(total_time / dt)) + 1
     out = np.zeros((n_steps,) + X.shape, dtype=np.int64)
     out[0] = X
-    prop = np.zeros((n + len(engine.rx_kind)) * K)
+    propensities = np.zeros((n + len(reactions.kind)) * K)
 
     def refresh(k):
-        kern.ssa_refresh(k, X, prop, K, h, engine.scale, engine.jump_total, engine.rx_kind,
-                         engine.rx_rate, engine.rx_a, engine.rx_b)
+        kernels.ssa_refresh_compartment(k, X, propensities, K, h, params, reactions)
 
     for k in range(K):
         refresh(k)
     t = 0.0
     while t < total_time:
-        a0 = float(prop.sum())
-        if a0 <= 0.0:
+        total = float(propensities.sum())
+        if total <= 0.0:
             out[int(t / dt) + 1:] = X
             break
-        r1, r2, r3 = rng.random(3)
-        old, t = t, t + (1.0 / a0) * np.log(1.0 / r1)
+        r_wait, r_choose, r_direction = rng.random(3)
+        old, t = t, t + (1.0 / total) * np.log(1.0 / r_wait)
         lo, hi = int(old / dt), int(t / dt)
         if before and hi > lo:
             out[lo + 1:min(hi + 1, n_steps)] = X
-        block, k = divmod(int(np.searchsorted(np.cumsum(prop), r2 * a0)), K)
+        block, k = divmod(int(np.searchsorted(np.cumsum(propensities), r_choose * total)), K)
         if block < n:
-            s = block
-            if X[s, k] > 0:
-                left = r3 * engine.jump_total[s] < engine.jump[s]
-                if engine.d.boundary == "periodic":
-                    target = (k - 1) % K if left else (k + 1) % K
+            i = block
+            if X[i, k] > 0:
+                go_left = r_direction * params.jump_total[i] < params.jump[i]
+                if engine.domain.boundary == "periodic":
+                    target = (k - 1) % K if go_left else (k + 1) % K
                 else:
-                    target = 1 if k == 0 else K - 2 if k == K - 1 else (k - 1 if left else k + 1)
-                X[s, k] -= 1
-                X[s, target] += 1
+                    target = 1 if k == 0 else K - 2 if k == K - 1 else (k - 1 if go_left else k + 1)
+                X[i, k] -= 1
+                X[i, target] += 1
                 refresh(k)
                 refresh(target)
         else:
-            X[:, k] += engine.stoich[:, block - n]
+            X[:, k] += reactions.stoichiometry[:, block - n]
             refresh(k)
         if not before and hi > lo:
             out[lo + 1:min(hi + 1, n_steps)] = X

@@ -31,9 +31,9 @@ balance, not "balanced conversion"; capped direct conversion (mass removed ρ_k)
 
 | File | Responsibility |
 |---|---|
-| `hybrid.py` | `HybridEngine`: the run loop, `_gillespie` (calls the kernel), `_capped_removal`, `_balanced`, `_clean_up_sweep`, `_convert_csm` (the split). **The method.** |
-| `_kernels.py` | numba loops: `gillespie_interval`, `refresh`, `capped_removal`, `balanced`, `ssa_run`; `Uniforms`, `range_sum`. |
-| `reactions.py` | `Reaction`, `Channel`, `channels_for`: split each reaction into hybrid channels (DD/DC/CD), state changes, propensities. |
+| `hybrid.py` | `HybridEngine`: `run` (the time step), `_stochastic_interval` (calls the kernel), `_capped_removal`, `_credit_balance`, `_clean_up_sweep`, `_convert_csm` (the split). **The method.** |
+| `_kernels.py` | numba loops: `stochastic_interval`, `refresh_compartment`/`refresh_all`, `capped_removal`, `credit_balance`, `ssa_run`; the records `Grid`, `SpeciesParams`, `ChannelTable`, `SSASpecies`, `ReactionTable`; `Uniforms`, `range_sum`. |
+| `reactions.py` | `Reaction`, `Channel`, `channels_for`: split each reaction into hybrid channels (kinds `zero_order`, `first_order`, `same_two_particles`, `same_mixed`, `two_particles`, `particle_continuous`, `continuous_particle`), what they change, propensities. |
 | `cleanup.py` | Jacobian rule (`growing_species`, `restricted_jacobian`). |
 | `pde.py` | Laplacian stencil, RK4, user-RHS wrapper, pure PDE run. |
 | `ssa.py` | Pure SSA reference (`SSAEngine`). |
@@ -45,7 +45,8 @@ balance, not "balanced conversion"; capped direct conversion (mass removed ρ_k)
 
 Propensity vector layout (must match srcm exactly): blocks of K,
 `[jumps s | continuous-to-particle s | particle-to-continuous s | channels r]`. Channel order =
-reaction order, then DD, DC(, CD) within a reaction.
+reaction order, then particle+particle, particle+continuous (, continuous+particle) within a
+reaction.
 
 ## Contracts
 

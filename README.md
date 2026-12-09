@@ -240,13 +240,13 @@ T = 25, thresholds at 60% and 80% of the carrying capacity, 3 runs each):
 
 | Carrying capacity (particles per compartment) | Pure SSA | SRCM | Speed-up |
 |---|---|---|---|
-| 50 | 0.03 s | 0.15 s | 0.2× |
-| 200 | 0.15 s | 0.16 s | 0.9× |
-| 1000 | 0.86 s | 0.24 s | 3.5× |
-| 5000 | 4.39 s | 0.52 s | 8.4× |
+| 50 | 0.04 s | 0.07 s | 0.6× |
+| 200 | 0.16 s | 0.07 s | 2.2× |
+| 1000 | 0.83 s | 0.13 s | 6.5× |
+| 5000 | 4.59 s | 0.44 s | 10.4× |
 
 At small populations little mass converts, and the PDE step and bookkeeping cost more than they
-save, so the pure SSA is faster. Ensembles run in parallel across cores with `parallel=True`.
+save, so the pure SSA can be faster. Ensembles run in parallel across cores with `parallel=True`.
 
 ## Verification
 

@@ -16,8 +16,9 @@ def engine(K=4, P=4, marked=True, theta=(25.0, 35.0)):
 
 
 def moments(e, X, v):
-    """Mass and first moment of particles + PDE + balance (particles and balance at x_k)."""
-    d = e.d
+    """Mass and first moment of particles + continuous mass + balance (particles and balance
+    counted at x_k)."""
+    d = e.domain
     xk, xj = d.x_compartments, d.x_cells
     mass = X.sum() + v.sum() * d.dx + e.balance.sum()
     mu = (X[0] * xk).sum() + (v[0] * xj).sum() * d.dx + (e.balance[0] * xk).sum()
@@ -40,7 +41,7 @@ def test_conversion_balance_stays_below_one(M):
     rng = np.random.default_rng(0)
     made = taken = 0.0
     for _ in range(500):
-        made += e._balanced(0, 0, M, rng.random())
+        made += e._credit_balance(0, 0, M, rng.random())
         taken += M
         assert abs(e.balance[0, 0]) < 1.0
     assert made + e.balance[0, 0] == pytest.approx(taken)  # mass taken = made + balance
@@ -52,7 +53,7 @@ def test_split_keeps_mass_and_first_moment_exactly():
     v = np.zeros((1, 16))
     v[0, 0:4] = 2.0        # compartment 0: Y = 2 >= 1, so it can receive a split
     v[0, 4] = 1.2          # compartment 1: CSM of mass 0.3, centroid left of centre
-    Y = e.d.compartment_mass(v)
+    Y = e.domain.compartment_mass(v)
     before = moments(e, X, v)
     e._convert_csm(X, v, 0, 1, Y, Uniforms(np.random.default_rng(3)))
     after = moments(e, X, v)
@@ -75,6 +76,6 @@ def test_particle_to_continuous_adds_one_particle_centred_on_the_compartment():
     """A particle-to-continuous event adds exactly one particle's worth of mass, centred on x_k."""
     e = engine()
     v = np.zeros((1, 16))
-    v[0, e.d.cells(2)] += e.inv_h
-    assert e.d.compartment_mass(v)[0, 2] == pytest.approx(1.0)
-    assert (v[0] * e.d.x_cells).sum() * e.d.dx == pytest.approx(e.d.x_compartments[2])
+    v[0, e.domain.cells(2)] += e.grid.inv_h
+    assert e.domain.compartment_mass(v)[0, 2] == pytest.approx(1.0)
+    assert (v[0] * e.domain.x_cells).sum() * e.domain.dx == pytest.approx(e.domain.x_compartments[2])

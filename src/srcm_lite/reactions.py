@@ -1,39 +1,42 @@
-"""Reactions, and how each one splits into hybrid channels.
+"""Reactions, and how each one splits into hybrid reaction channels.
 
-A macroscopic reaction (e.g. U -> 2U, or S + I -> 2I) acts on particles (X, the
-discrete regime) and on PDE mass (Y, the continuous regime). Reactions among PDE
-mass alone are in the user's PDE. Every reaction that involves at least one
-particle becomes one or more *channels*, fired by the Gillespie algorithm in each
-compartment:
+A reaction (e.g. U -> 2U, or S + I -> 2I) can involve particles (X, the discrete
+description) and continuous mass (Y, the continuous description). Reactions among
+continuous mass alone are handled by the PDE. Every reaction with at least one particle
+among its reactants becomes one or more *channels*, fired by the Gillespie algorithm in
+each compartment. With rate constant r and compartment width h:
 
-    order 0:  0 -> ...          rate * h                      (makes particles)
-    order 1:  A -> ...          rate * X_A
-    2A -> ... :  A_p + A_p      rate * X_A (X_A - 1) / h
-                 A_p + A_c      2 * rate * X_A * Y_A / h
-    A + B -> ...: A_p + B_p     rate * X_A * X_B / h
-                  A_p + B_c     rate * X_A * Y_B / h
-                  A_c + B_p     rate * Y_A * X_B / h
+    reaction       channel                         kind                   propensity
+    0 -> ...       makes particles                 zero_order             r h
+    A -> ...       a particle reacts               first_order            r X_A
+    2A -> ...      particle + particle             same_two_particles     r X_A (X_A - 1) / h
+                   particle + continuous           same_mixed             2 r X_A Y_A / h
+    A + B -> ...   particle + particle             two_particles          r X_A X_B / h
+                   particle A + continuous B       particle_continuous    r X_A Y_B / h
+                   continuous A + particle B       continuous_particle    r Y_A X_B / h
 
-(_p a particle, _c PDE mass.) A product goes back to the regime its reactant
-came from (a product of species B in the channel A_p + B_c goes to the PDE);
-products of other species become particles.
+Where the products go: a product of a species that took part as continuous mass returns
+to its continuous field; every other product becomes a particle. A channel that removes
+continuous mass may only fire where every fine cell of the compartment holds at least one
+particle's worth of density, 1/h.
 
-Zero-order reactions make particles only. So the PDE must NOT also contain the
-production term, or production is counted twice (see README, "Known issues").
+Zero-order reactions make particles only, so the PDE must NOT also contain the production
+term, or production is counted twice (see README, Limitations).
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Dict, List, Tuple
 
-PARTICLE, PDE = "X", "Y"
+PARTICLE, CONTINUOUS = "particle", "continuous"   # the two descriptions a change can act on
 
 
 @dataclass(frozen=True)
 class Reaction:
+    """A reaction as the user writes it, e.g. Reaction({"U": 1}, {"U": 2}, "growth")."""
     reactants: Dict[str, int]
     products: Dict[str, int]
-    rate: str  # name of the rate constant in model.rates(...)
+    rate: str  # the name of its rate constant in model.rates(...)
 
     @property
     def order(self) -> int:
@@ -42,93 +45,99 @@ class Reaction:
 
 @dataclass(frozen=True)
 class Channel:
-    """One hybrid channel, acting inside a single compartment.
+    """One hybrid reaction channel, acting inside a single compartment.
 
-    form : which propensity formula (see the module docstring)
-    a, b : species indices the formula reads
-    change : (regime, species, amount) entries; regime PARTICLE adds `amount`
-             particles, PDE adds `amount` particles' worth of PDE mass
-    consumes : species whose PDE mass the channel removes (-1 if none); such a
-               channel may only fire where every PDE cell of the compartment
-               holds a whole particle's worth, v_j >= 1/h
+    kind    which propensity formula applies (the table in the module docstring)
+    rate    the name of the rate constant
+    a, b    the species (as indices) the formula reads; -1 if unused
+    change  what the channel does when it fires: (description, species, amount) entries.
+            PARTICLE adds `amount` particles; CONTINUOUS adds `amount` particles' worth of
+            continuous mass, spread evenly over the compartment's fine cells.
     """
 
     label: str
-    form: str
+    kind: str
     rate: str
     a: int = -1
     b: int = -1
     change: Tuple[Tuple[str, int, int], ...] = field(default_factory=tuple)
 
     @property
-    def consumes(self) -> int:
-        taken = sorted(sp for regime, sp, amount in self.change if regime == PDE and amount < 0)
+    def takes_continuous(self) -> int:
+        """The species whose continuous mass this channel removes, or -1 if none."""
+        taken = sorted(i for where, i, amount in self.change if where == CONTINUOUS and amount < 0)
         return taken[0] if taken else -1
 
     def propensity(self, X, Y, k: int, rates: Dict[str, float], h: float) -> float:
-        """Propensity in compartment k. X: particles (n_species, K); Y: PDE mass (n_species, K)."""
+        """Propensity in compartment k. X: particles (n_species, K); Y: continuous mass
+        (n_species, K). (The compiled loop has its own copy of these formulas.)"""
         r = rates[self.rate]
         inv_h = 1.0 / h
         a, b = self.a, self.b
-        if self.form == "zero":
+        if self.kind == "zero_order":
             return r * h
-        if self.form == "first":
+        if self.kind == "first_order":
             return r * float(X[a, k])
-        if self.form == "DD_same":
-            n = float(X[a, k])
-            return r * n * (n - 1.0) * inv_h
-        if self.form == "DC_same":
+        if self.kind == "same_two_particles":
+            n_a = float(X[a, k])
+            return r * n_a * (n_a - 1.0) * inv_h
+        if self.kind == "same_mixed":
             return 2.0 * r * float(X[a, k]) * Y[a, k] * inv_h
-        if self.form == "DD":
+        if self.kind == "two_particles":
             return r * float(X[a, k]) * float(X[b, k]) * inv_h
-        if self.form == "DC":
+        if self.kind == "particle_continuous":
             return r * float(X[a, k]) * Y[b, k] * inv_h
-        if self.form == "CD":
+        if self.kind == "continuous_particle":
             return r * Y[a, k] * float(X[b, k]) * inv_h
-        raise ValueError(f"unknown channel form {self.form!r}")
+        raise ValueError(f"unknown channel kind {self.kind!r}")
 
 
-def _add(change: Dict[Tuple[str, int], int], regime: str, sp: int, amount: int) -> None:
-    change[(regime, sp)] = change.get((regime, sp), 0) + amount
+def _add(change: Dict[Tuple[str, int], int], where: str, i: int, amount: int) -> None:
+    """Add `amount` of species i in description `where` to a change being built."""
+    change[(where, i)] = change.get((where, i), 0) + amount
 
 
-def _as_tuple(change: Dict[Tuple[str, int], int], drop_zero_pde: bool = False) -> Tuple[Tuple[str, int, int], ...]:
+def _as_tuple(change: Dict[Tuple[str, int], int], drop_zero_continuous: bool = False):
+    """A change as a tuple of (description, species, amount); optionally dropping
+    continuous entries that cancel to zero."""
     return tuple(
-        (regime, sp, amount)
-        for (regime, sp), amount in change.items()
-        if not (drop_zero_pde and regime == PDE and amount == 0)
+        (where, i, amount)
+        for (where, i), amount in change.items()
+        if not (drop_zero_continuous and where == CONTINUOUS and amount == 0)
     )
 
 
 def channels_for(rx: Reaction, index: Dict[str, int]) -> List[Channel]:
-    """The hybrid channels of one reaction, in a fixed order."""
-    products = {index[s]: n for s, n in rx.products.items()}
+    """The hybrid channels of one reaction, in a fixed order. `index` maps species names
+    to their indices."""
+    products = {index[name]: n for name, n in rx.products.items()}
 
-    if rx.order == 0:
+    if rx.order == 0:                                     # 0 -> products
         change: Dict[Tuple[str, int], int] = {}
-        for sp, n in products.items():
-            _add(change, PARTICLE, sp, n)
-        return [Channel(f"{rx.rate}_zero", "zero", rx.rate, change=_as_tuple(change))]
+        for i, n in products.items():
+            _add(change, PARTICLE, i, n)                  # products are made as particles
+        return [Channel(f"{rx.rate}_zero", "zero_order", rx.rate, change=_as_tuple(change))]
 
-    if rx.order == 1:
+    if rx.order == 1:                                     # A -> products
         (name,) = rx.reactants
         a = index[name]
-        change = {(PARTICLE, a): -1}
-        for sp, n in products.items():
-            _add(change, PARTICLE, sp, n)
-        return [Channel(f"{rx.rate}_D", "first", rx.rate, a=a, change=_as_tuple(change))]
+        change = {(PARTICLE, a): -1}                      # the reacting particle is used up
+        for i, n in products.items():
+            _add(change, PARTICLE, i, n)
+        return [Channel(f"{rx.rate}_D", "first_order", rx.rate, a=a, change=_as_tuple(change))]
 
     if rx.order != 2:
         raise NotImplementedError("reactions of order 3 or more are not supported")
 
-    if len(rx.reactants) == 1:  # 2A -> products
+    if len(rx.reactants) == 1:                            # 2A -> products
         (name,) = rx.reactants
         a = index[name]
-        dd = {(PARTICLE, a): -2}
-        for sp, n in products.items():
-            _add(dd, PARTICLE, sp, n)
-        # A_p + A_c: the PDE copy of A is kept, and the particle count of A
-        # changes by the net stoichiometry (e.g. +1 for 2A -> 3A, -1 for 2A -> A).
+        # particle + particle: both particles are used up, products are particles
+        two_particles = {(PARTICLE, a): -2}
+        for i, n in products.items():
+            _add(two_particles, PARTICLE, i, n)
+        # particle + continuous: the continuous A is kept, and the particle count of A
+        # changes by the net stoichiometry (+1 for 2A -> 3A, -1 for 2A -> A)
         net = products.get(a, 0) - 2
         if net < -1:
             raise NotImplementedError(
@@ -136,31 +145,33 @@ def channels_for(rx: Reaction, index: Dict[str, int]) -> List[Channel]:
                 "the products is not supported (known issue carried over from srcm 1.7.1, "
                 "see README)"
             )
-        dc = {(PARTICLE, a): net}
-        for sp, n in products.items():
-            if sp != a:
-                _add(dc, PARTICLE, sp, n)
+        mixed = {(PARTICLE, a): net}
+        for i, n in products.items():
+            if i != a:
+                _add(mixed, PARTICLE, i, n)
         return [
-            Channel(f"{rx.rate}_DD", "DD_same", rx.rate, a=a, change=_as_tuple(dd)),
-            Channel(f"{rx.rate}_DC", "DC_same", rx.rate, a=a, change=_as_tuple(dc)),
+            Channel(f"{rx.rate}_DD", "same_two_particles", rx.rate, a=a, change=_as_tuple(two_particles)),
+            Channel(f"{rx.rate}_DC", "same_mixed", rx.rate, a=a, change=_as_tuple(mixed)),
         ]
 
-    # A + B -> products (A is the first reactant written)
+    # A + B -> products (A is the reactant written first)
     name_a, name_b = rx.reactants
     a, b = index[name_a], index[name_b]
-    dd = {(PARTICLE, a): -1, (PARTICLE, b): -1}
-    for sp, n in products.items():
-        _add(dd, PARTICLE, sp, n)
+    two_particles = {(PARTICLE, a): -1, (PARTICLE, b): -1}
+    for i, n in products.items():
+        _add(two_particles, PARTICLE, i, n)
 
-    def mixed(regime_a: str, regime_b: str) -> Tuple[Tuple[str, int, int], ...]:
-        change = {(regime_a, a): -1, (regime_b, b): -1}
-        regime_of = {a: regime_a, b: regime_b}
-        for sp, n in products.items():
-            _add(change, regime_of.get(sp, PARTICLE), sp, n)
-        return _as_tuple(change, drop_zero_pde=True)
+    def mixed(where_a: str, where_b: str):
+        """A taken from `where_a`, B from `where_b`; a product of A or B returns to the
+        description its reactant came from, other products become particles."""
+        change = {(where_a, a): -1, (where_b, b): -1}
+        came_from = {a: where_a, b: where_b}
+        for i, n in products.items():
+            _add(change, came_from.get(i, PARTICLE), i, n)
+        return _as_tuple(change, drop_zero_continuous=True)
 
     return [
-        Channel(f"{rx.rate}_DD", "DD", rx.rate, a=a, b=b, change=_as_tuple(dd)),
-        Channel(f"{rx.rate}_DC", "DC", rx.rate, a=a, b=b, change=mixed(PARTICLE, PDE)),
-        Channel(f"{rx.rate}_CD", "CD", rx.rate, a=a, b=b, change=mixed(PDE, PARTICLE)),
+        Channel(f"{rx.rate}_DD", "two_particles", rx.rate, a=a, b=b, change=_as_tuple(two_particles)),
+        Channel(f"{rx.rate}_DC", "particle_continuous", rx.rate, a=a, b=b, change=mixed(PARTICLE, CONTINUOUS)),
+        Channel(f"{rx.rate}_CD", "continuous_particle", rx.rate, a=a, b=b, change=mixed(CONTINUOUS, PARTICLE)),
     ]

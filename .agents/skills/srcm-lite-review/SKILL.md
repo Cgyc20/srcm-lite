@@ -11,7 +11,7 @@ State pass / fail / not applicable for each item, with file:line evidence for fa
 
 - [ ] `python verification/compare_with_srcm.py` prints ALL PASS (needs srcm installed).
 - [ ] No change to the RNG draw order, the propensity layout, or the arithmetic of
-      `_capped_removal`, `_balanced`, `_convert_csm`, `laplacian`, `rk4_step` — unless the
+      `_capped_removal`, `_credit_balance`, `_convert_csm`, `laplacian`, `rk4_step` — unless the
       same change is made in srcm in the same piece of work.
 
 ## 2. The method's invariants
