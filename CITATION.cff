@@ -13,12 +13,6 @@ authors:
     email: cgyc20@bath.ac.uk
     affiliation: University of Bath, UK
     orcid: "https://orcid.org/0009-0003-1252-1989"
-identifiers:
-  - description: >-
-      The full srcm library, of which srcm-lite is the 1D reference
-      implementation of the method.
-    type: url
-    value: https://github.com/Cgyc20/srcm-project
 repository-code: https://github.com/Cgyc20/srcm-lite
 keywords:
   - reaction-diffusion

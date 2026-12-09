@@ -1,6 +1,6 @@
 {
   "title": "srcm-lite: a 1D reference implementation of the Spatial Regime Conversion Method",
-  "description": "<p>srcm-lite is a small, readable 1D reference implementation of the Spatial Regime Conversion Method (SRCM): balanced conversion, no-push trace clean-up and the Jacobian rule, with pure SSA and pure PDE references. It reproduces the full srcm library (v1.7.1) bit for bit for the same random seed.</p>",
+  "description": "<p>srcm-lite is a small, readable 1D reference implementation of the Spatial Regime Conversion Method (SRCM), a hybrid stochastic–deterministic method for reaction–diffusion systems: balanced conversion, no-push trace clean-up and the Jacobian rule, with pure SSA and pure PDE references, paper-style figures and animations.</p>",
   "creators": [
     {
       "name": "Cameron, Charlie",
@@ -27,16 +27,6 @@
       "identifier": "https://doi.org/10.3390/math13213406",
       "relation": "isSupplementTo",
       "resource_type": "publication/article"
-    },
-    {
-      "identifier": "https://github.com/Cgyc20/srcm-project",
-      "relation": "isIdenticalTo",
-      "resource_type": "software"
-    },
-    {
-      "identifier": "https://github.com/Cgyc20/srcm-project",
-      "relation": "isDerivedFrom",
-      "resource_type": "software"
     }
   ],
   "version": "0.1.0"

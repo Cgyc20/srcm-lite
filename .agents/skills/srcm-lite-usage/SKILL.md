@@ -53,7 +53,8 @@ plot_snapshots(hybrid, [0, 10, 20, 30], ssa=ssa, pde=pde).savefig(f"{out_dir}/sn
 
 - `run(mode, L, K, pde_multiple=4, total_time, dt, init_counts, init_pde=None,
   repeats=1, output="single", seed=0, parallel=False, n_jobs=-1, progress=True)`
-  → `(Results, meta)`. Repeat i uses seed `seed + i`.
+  → `(Results, meta)`. Repeat i uses seed `seed + i`. Progress bars (tqdm) are on by default
+  (per time step for a single run, per run for ensembles); `progress=False` silences them.
 - `output`: `"single"`, `"mean"`, `"trajectories"` (leading repeats axis), `"final"`
   (trajectories, last time only).
 - `Results`: `time (T,)`, `ssa (n_sp, K, T)` (None for pde), `pde (n_sp, K*P, T)` (None
@@ -65,6 +66,10 @@ plot_snapshots(hybrid, [0, 10, 20, 30], ssa=ssa, pde=pde).savefig(f"{out_dir}/sn
 - Figures (`srcm_lite.plotting`): `plot_snapshots(hybrid, times, ssa=, pde=)`,
   `plot_wavespeed({label: Results}, level, c_star=)`, `plot_total_mass({label: Results})`,
   `plot_hde(hybrid, ssa, ssa_2, pde)`.
+- Animation: `from srcm_lite.animation import animate`;
+  `animate(hybrid, path, ssa=None, pde=None, fps=20, step=1)` writes `.mp4` (needs ffmpeg)
+  or `.gif`, in the same journal style as the figures (framed legend, thresholds, time
+  stamp). Use `step` to skip frames for long runs, `dpi` for quality, `title=` for a heading.
 
 ## Checks before trusting a run
 

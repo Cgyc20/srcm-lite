@@ -32,7 +32,7 @@ Jacobian rule picked from the initial state.
 | `model.py` | `SRCMModel` builder + `run()` (modes hybrid/ssa/pde; outputs single/mean/trajectories/final). |
 | `domain.py` | `Domain` (L, K, P, boundary). |
 | `results.py` | `Results`, `load`, `ResultsIO` (srcm-compatible call shape). |
-| `analysis.py`, `plotting.py` | front/wavespeed, HDE; paper figures. |
+| `analysis.py`, `plotting.py`, `animation.py` | front/wavespeed, HDE; paper figures; mp4/gif animation. |
 | `verification/` | `systems.py` (shared test systems), `compare_with_srcm.py`. |
 
 Propensity vector layout (both must match srcm exactly): blocks of K,
@@ -41,7 +41,7 @@ order, then DD, DC(, CD) within a reaction.
 
 ## Contracts
 
-1. **Bit-identical to srcm 1.7.1.** Same seed ⇒ same particles, PDE, balance at every
+1. **Bit-identical to srcm 1.7.1 (the version it was built from; later srcm versions are not the reference).** Same seed ⇒ same particles, PDE, balance at every
    step. This is the main evidence of correctness. It depends on: the RNG draw order
    (r1, r2, then one uniform for a jump or a PDE→particle event; no-push draws only as
    in `_no_push`), the propensity layout, and the exact float arithmetic of the PDE,
