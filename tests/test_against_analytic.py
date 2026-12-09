@@ -61,3 +61,16 @@ def test_animation_writes_a_gif(tmp_path):
     pde, _ = m.run(mode="pde", **kw)
     out = animate(hybrid, tmp_path / "run.gif", pde=pde, fps=5, meta=meta)
     assert out.exists() and out.stat().st_size > 0
+
+
+@pytest.mark.skipif(__import__("shutil").which("ffmpeg") is None, reason="needs ffmpeg")
+@pytest.mark.parametrize("dpi", [150, 101])
+def test_animation_writes_an_mp4(tmp_path, dpi):
+    """libx264 needs even frame sizes; 7 x 4.5 inches at dpi 150 is not (the pad fixes it)."""
+    from srcm_lite.animation import animate
+    m = (SRCMModel(["U"]).diffusion(U=0.1).conversion(threshold=[5, 10])
+         .pde(lambda U, r: (np.zeros_like(U),)))
+    kw = dict(L=10.0, K=10, total_time=0.3, dt=0.1, init_counts={"U": np.full(10, 8)})
+    hybrid, meta = m.run(mode="hybrid", **kw)
+    out = animate(hybrid, tmp_path / "run.mp4", fps=5, dpi=dpi, meta=meta)
+    assert out.exists() and out.stat().st_size > 0

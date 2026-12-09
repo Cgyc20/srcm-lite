@@ -114,7 +114,9 @@ def animate(hybrid, path: str | Path, ssa=None, pde=None, fps: int = 20, step: i
     frames = range(0, len(hybrid.time), max(1, int(step)))
     anim = FuncAnimation(fig, draw, frames=frames, blit=False)
     if path.suffix == ".mp4":
-        writer = FFMpegWriter(fps=fps, bitrate=2400)
+        # the H.264 encoder needs an even width and height; pad the frame by a pixel if not
+        writer = FFMpegWriter(fps=fps, bitrate=2400,
+                              extra_args=["-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2"])
     else:
         writer = PillowWriter(fps=fps)
     path.parent.mkdir(parents=True, exist_ok=True)
