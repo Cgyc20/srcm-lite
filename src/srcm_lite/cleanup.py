@@ -83,9 +83,11 @@ def _with_species_removed(start_states: np.ndarray) -> List[np.ndarray]:
     for u in start_states.T:
         for size in range(1, n + 1):
             for Z in combinations(range(n), size):
-                w = u.copy()
-                w[list(Z)] = 0.0
-                key = tuple(w.tolist())
+                # Combinations from itertools - Basically makes all possibly combinations of subsets of with total max value (n-1) and of size, size
+                # So for example, n = 4, size = 2 then Z would be (0,1),(0,2),(0,3),(1,2), (1,3),(2,3), so n choose size. 
+                w = u.copy() # Copy the initial condition start state.
+                w[list(Z)] = 0.0 #Set the combinations to be zero.\
+                key = tuple(w.tolist()) 
                 if key not in seen:
                     seen.add(key)
                     out.append(w)

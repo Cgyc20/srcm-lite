@@ -11,7 +11,7 @@ def test_ssa_decay_mean():
     res, _ = m.run(mode="ssa", L=10.0, K=10, total_time=2.0, dt=0.5, init_counts={"A": X0},
                    repeats=200, output="mean", progress=False)
     expected = 200 * np.exp(-0.5 * res.time)
-    assert np.allclose(res.total()[0], expected, rtol=0.03)
+    assert np.allclose(res.coarse_mass().sum(axis=1)[0], expected, rtol=0.03)
 
 
 def test_pde_conserves_mass_under_zero_flux_diffusion():
@@ -19,7 +19,7 @@ def test_pde_conserves_mass_under_zero_flux_diffusion():
     X0 = np.zeros(20, dtype=int)
     X0[3] = 100
     res, _ = m.run(mode="pde", L=20.0, K=20, total_time=5.0, dt=0.05, init_counts={"U": X0})
-    assert np.allclose(res.total()[0], 100.0, atol=1e-9)
+    assert np.allclose(res.coarse_mass().sum(axis=1)[0], 100.0, atol=1e-9)
 
 
 def test_production_degradation_steady_state_when_production_is_left_out_of_the_pde():
@@ -30,7 +30,7 @@ def test_production_degradation_steady_state_when_production_is_left_out_of_the_
     X0 = np.zeros(20, dtype=int)
     res, _ = m.run(mode="hybrid", L=15.0, K=20, total_time=40.0, dt=0.1, init_counts={"U": X0},
                    repeats=6, output="mean", progress=False)
-    late = res.total()[0, -100:].mean()
+    late = res.coarse_mass().sum(axis=1)[0, -100:].mean()
     assert late == pytest.approx(4.0 * 15.0 / 0.15, rel=0.05)   # alpha L / beta = 400
 
 
@@ -41,14 +41,15 @@ def test_cfl_warning():
 
 
 def test_save_and_load(tmp_path):
-    from srcm_lite import load
+    from srcm_lite import ResultsIO
     m = (SRCMModel(["U"]).diffusion(U=0.1).conversion(threshold=[5, 10])
          .pde(lambda U, r: (np.zeros_like(U),)))
     res, meta = m.run(mode="hybrid", L=10.0, K=10, total_time=1.0, dt=0.1,
                       init_counts={"U": np.full(10, 8)})
-    back = load(res.save(tmp_path / "run.npz"))
+    back, back_meta = ResultsIO.load(ResultsIO.save(res, tmp_path / "run.npz", meta=meta))
     assert np.array_equal(back.ssa, res.ssa) and np.array_equal(back.pde, res.pde)
-    assert back.meta["cleanup"] == meta["cleanup"]
+    assert np.array_equal(back.balance, res.balance)
+    assert back_meta["cleanup"] == meta["cleanup"]
 
 
 def test_animation_writes_a_gif(tmp_path):
@@ -56,7 +57,7 @@ def test_animation_writes_a_gif(tmp_path):
     m = (SRCMModel(["U"]).diffusion(U=0.1).conversion(threshold=[5, 10])
          .pde(lambda U, r: (np.zeros_like(U),)))
     kw = dict(L=10.0, K=10, total_time=1.0, dt=0.1, init_counts={"U": np.full(10, 8)})
-    hybrid, _ = m.run(mode="hybrid", **kw)
+    hybrid, meta = m.run(mode="hybrid", **kw)
     pde, _ = m.run(mode="pde", **kw)
-    out = animate(hybrid, tmp_path / "run.gif", pde=pde, fps=5)
+    out = animate(hybrid, tmp_path / "run.gif", pde=pde, fps=5, meta=meta)
     assert out.exists() and out.stat().st_size > 0

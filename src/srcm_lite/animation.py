@@ -1,7 +1,7 @@
 """Animate a run: hybrid vs pure SSA vs pure PDE, one panel per species.
 
     from srcm_lite.animation import animate
-    animate(hybrid, "fkpp.mp4", ssa=ssa, pde=pde)
+    animate(hybrid, "fkpp.mp4", ssa=ssa, pde=pde, meta=meta)
 
 Same journal style as the paper figures (srcm_lite.plotting): serif type, inward
 ticks, framed legend, labelled thresholds, a boxed time stamp, fixed axes. Writes
@@ -25,20 +25,19 @@ from .plotting import (
     TIME_BOX,
     style_axis,
     threshold_lines,
+    thresholds_of,
 )
-from .results import Results
 
 
-def _nearest(res: Results, t: float) -> int:
+def _nearest(res, t: float) -> int:
     return int(np.argmin(np.abs(res.time - t)))
 
 
-def animate(hybrid: Results, path: str | Path, ssa: Optional[Results] = None,
-            pde: Optional[Results] = None, fps: int = 20, step: int = 1, dpi: int = 150,
-            title: Optional[str] = None) -> Path:
+def animate(hybrid, path: str | Path, ssa=None, pde=None, fps: int = 20, step: int = 1,
+            dpi: int = 150, title: Optional[str] = None, meta: Optional[dict] = None) -> Path:
     """Save an animation of `hybrid` (a single run or an ensemble mean) to `path`,
     optionally with the pure SSA and pure PDE alongside. `step` keeps every step-th
-    recorded time. Returns the path written."""
+    recorded time; meta (the hybrid's) draws the thresholds. Returns the path written."""
     path = Path(path)
     if path.suffix not in (".mp4", ".gif"):
         raise ValueError("path must end in .mp4 or .gif")
@@ -47,7 +46,7 @@ def animate(hybrid: Results, path: str | Path, ssa: Optional[Results] = None,
     plt.rcParams.update(PAPER_STYLE)
     d, n = hybrid.domain, hybrid.n_species
     xs = np.arange(d.K) * d.h
-    total = hybrid.density()
+    total = hybrid.coarse_mass() / d.h
 
     fig, axes = plt.subplots(1, n, figsize=(7.0 * n, 4.5), squeeze=False)
     axes = axes[0]
@@ -57,7 +56,7 @@ def animate(hybrid: Results, path: str | Path, ssa: Optional[Results] = None,
     panels = []
     for s, name in enumerate(hybrid.species):
         ax, c = axes[s], SPECIES_COLOURS[s % 4]
-        thresholds = [th / d.h for th in hybrid.meta.get("thresholds", {}).get(name, [])]
+        thresholds = [th / d.h for th in thresholds_of(meta, name)]
         y_max = 1.08 * max(total[s].max(), hybrid.pde[s].max(), *thresholds,
                            ssa.ssa[s].max() / d.h if ssa is not None else 0.0,
                            pde.pde[s].max() if pde is not None else 0.0)
@@ -75,7 +74,7 @@ def animate(hybrid: Results, path: str | Path, ssa: Optional[Results] = None,
         if pde is not None:
             (p["pure_pde"],) = ax.plot(pde.domain.x_cells, pde.pde[s, :, 0], color=c["pde"],
                                        lw=1.8, zorder=3, label="Pure PDE")
-        threshold_lines(ax, hybrid, name)
+        threshold_lines(ax, d.h, thresholds_of(meta, name))
         ax.set_title(f"Species {name}")
         ax.set_xlabel("$x$")
         ax.set_ylabel("Density")

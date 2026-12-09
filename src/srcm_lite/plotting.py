@@ -1,17 +1,18 @@
 """Paper-style figures: hybrid vs pure SSA vs pure PDE.
 
-Every function takes Results objects (single runs or ensemble means) and returns
-a matplotlib Figure; save it with fig.savefig("name.pdf").
+Every function takes results from SRCMModel.run (single runs or ensemble means; a pure
+PDE run may be a PDEResults) and returns a matplotlib Figure; save it with
+fig.savefig("name.pdf"). Pass the run's meta to draw the conversion thresholds.
 """
 from __future__ import annotations
 
-from typing import Dict, Optional, Sequence
+from typing import Any, Dict, Optional, Sequence
 
 import matplotlib.pyplot as plt
 import numpy as np
 
 from .analysis import fit_wavespeed, front_position, hde
-from .results import Results
+from .model import threshold_pairs
 
 PAPER_STYLE = {
     "font.family": "serif",
@@ -54,30 +55,39 @@ def style_axis(ax, L: float, y_max: float) -> None:
         spine.set_linewidth(0.8)
 
 
-def threshold_lines(ax, res: Results, species: str):
+def thresholds_of(meta: Optional[dict], species: str):
+    """[Theta_cd, Theta_dc] of one species from a hybrid run's meta ([] if not known)."""
+    if not meta or meta.get("conversion_threshold") is None:
+        return []
+    cd, dc = threshold_pairs(meta["conversion_threshold"], meta["species"])
+    i = meta["species"].index(species)
+    return [float(cd[i]), float(dc[i])]
+
+
+def threshold_lines(ax, h: float, thresholds: Sequence[float]):
     """The conversion thresholds Theta_cd, Theta_dc as horizontal lines (in density)."""
     lines = []
-    for i, th in enumerate(sorted(res.meta.get("thresholds", {}).get(species, []))):
+    for i, th in enumerate(sorted(thresholds)):
         name = ["cd", "dc"][i % 2]
-        lines.append(ax.axhline(th / res.domain.h, color=THRESHOLD_COLOUR, ls=[":", "--"][i % 2],
+        lines.append(ax.axhline(th / h, color=THRESHOLD_COLOUR, ls=[":", "--"][i % 2],
                                 lw=1.2, zorder=1, label=rf"$\Theta_{{{name}}}$ = {th:g} particles"))
     return lines
 
 
-def _frame(res: Results, t: float) -> int:
+def _frame(res: Any, t: float) -> int:
     return int(np.argmin(np.abs(res.time - t)))
 
 
-def plot_snapshots(hybrid: Results, times: Sequence[float], ssa: Optional[Results] = None,
-                   pde: Optional[Results] = None, show_thresholds: bool = True):
+def plot_snapshots(hybrid, times: Sequence[float], ssa=None, pde=None,
+                   meta: Optional[dict] = None):
     """One row per species, one column per time. Bars: hybrid particles (dark), pure SSA
     (light); outline: hybrid total; dashed line: hybrid PDE; solid line: pure PDE.
-    All as densities (per unit length)."""
+    All as densities (per unit length). meta: the hybrid's, to draw its thresholds."""
     plt.rcParams.update(PAPER_STYLE)
     d = hybrid.domain
     xs = np.arange(d.K) * d.h
     n = hybrid.n_species
-    total = hybrid.density()
+    total = hybrid.coarse_mass() / d.h
     fig, axes = plt.subplots(n, len(times), figsize=(4.4 * len(times), 3.8 * n),
                              sharey="row", squeeze=False)
     for s, name in enumerate(hybrid.species):
@@ -99,8 +109,7 @@ def plot_snapshots(hybrid: Results, times: Sequence[float], ssa: Optional[Result
             if pde is not None:
                 ax.plot(pde.domain.x_cells, pde.pde[s, :, _frame(pde, t)], color=c["pde"],
                         zorder=3, label="Pure PDE")
-            if show_thresholds:
-                threshold_lines(ax, hybrid, name)
+            threshold_lines(ax, d.h, thresholds_of(meta, name))
             ax.text(0.03, 0.96, f"$t = {hybrid.time[i]:.3g}$", transform=ax.transAxes, va="top",
                     fontsize=10.5, bbox=TIME_BOX, zorder=6)
             style_axis(ax, d.L, y_max or 1.0)
@@ -114,14 +123,14 @@ def plot_snapshots(hybrid: Results, times: Sequence[float], ssa: Optional[Result
     return fig
 
 
-def plot_total_mass(runs: Dict[str, Results]):
+def plot_total_mass(runs: Dict[str, Any]):
     """Total mass of each species over time, one line per run."""
     plt.rcParams.update(PAPER_STYLE)
     first = next(iter(runs.values()))
     fig, axes = plt.subplots(1, first.n_species, figsize=(5 * first.n_species, 3.8), squeeze=False)
     for label, res in runs.items():
         for s, name in enumerate(res.species):
-            axes[0][s].plot(res.time, res.total()[s], label=label)
+            axes[0][s].plot(res.time, res.coarse_mass().sum(axis=-2)[s], label=label)
             axes[0][s].set_title(name)
             axes[0][s].set_xlabel("$t$")
     axes[0][0].set_ylabel("total mass")
@@ -130,7 +139,7 @@ def plot_total_mass(runs: Dict[str, Results]):
     return fig
 
 
-def plot_wavespeed(runs: Dict[str, Results], level: float, c_star: Optional[float] = None,
+def plot_wavespeed(runs: Dict[str, Any], level: float, c_star: Optional[float] = None,
                    species: int = 0):
     """Front position over time for each run (total density crossing `level`), with
     the fitted speed in the legend and, if given, the line x = c* t."""
@@ -139,7 +148,8 @@ def plot_wavespeed(runs: Dict[str, Results], level: float, c_star: Optional[floa
     L = None
     for label, res in runs.items():
         L = res.domain.L
-        pos = front_position(res.density()[species], level, res.domain.x_compartments)
+        pos = front_position(res.coarse_mass()[species] / res.domain.h, level,
+                             res.domain.x_compartments)
         c = fit_wavespeed(pos, res.time, L)
         ax.plot(res.time, pos, label=f"{label} ($c = {c:.3f}$)")
     if c_star is not None:
@@ -152,13 +162,14 @@ def plot_wavespeed(runs: Dict[str, Results], level: float, c_star: Optional[floa
     return fig
 
 
-def plot_hde(hybrid: Results, ssa: Results, ssa_2: Results, pde: Results):
+def plot_hde(hybrid, ssa, ssa_2, pde):
     """The three HDE curves against the SSA, per species: SSA vs a second SSA
     ensemble (the noise floor), PDE vs SSA, hybrid vs SSA."""
     plt.rcParams.update(PAPER_STYLE)
-    ref = ssa.mass()
-    curves = {"SSA vs SSA (floor)": hde(ssa_2.mass(), ref), "PDE vs SSA": hde(pde.mass(), ref),
-              "hybrid vs SSA": hde(hybrid.mass(), ref)}
+    ref = ssa.coarse_mass()
+    curves = {"SSA vs SSA (floor)": hde(ssa_2.coarse_mass(), ref),
+              "PDE vs SSA": hde(pde.coarse_mass(), ref),
+              "hybrid vs SSA": hde(hybrid.coarse_mass(), ref)}
     fig, axes = plt.subplots(1, hybrid.n_species, figsize=(5.5 * hybrid.n_species, 4), squeeze=False)
     for s, name in enumerate(hybrid.species):
         for label, err in curves.items():

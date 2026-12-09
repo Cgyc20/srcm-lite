@@ -43,7 +43,7 @@ A Fisher–KPP front, $U \to 2U$, $2U \to U$, run three ways: the hybrid, the pu
 
 ```python
 import numpy as np
-from srcm_lite import SRCMModel
+from srcm_lite import ResultsIO, SRCMModel
 from srcm_lite.plotting import plot_snapshots
 from srcm_lite.animation import animate
 
@@ -66,9 +66,9 @@ hybrid, meta = model.run(mode="hybrid", **run)
 ssa, _ = model.run(mode="ssa", **run)
 pde, _ = model.run(mode="pde", **run)
 
-plot_snapshots(hybrid, [0, 10, 20, 30], ssa=ssa, pde=pde).savefig("snapshots.pdf")
-animate(hybrid, "front.mp4", ssa=ssa, pde=pde)          # or .gif
-hybrid.save("hybrid.npz")
+plot_snapshots(hybrid, [0, 10, 20, 30], ssa=ssa, pde=pde, meta=meta).savefig("snapshots.pdf")
+animate(hybrid, "front.mp4", ssa=ssa, pde=pde, meta=meta)   # or .gif
+ResultsIO.save(hybrid, "hybrid.npz", meta=meta)
 ```
 
 ![FKPP front: hybrid, pure SSA and pure PDE](docs/images/fkpp_snapshots.png)
@@ -181,10 +181,13 @@ mass error of a run grow without bound.
 | `.pde(fn)` | `fn(U, V, ..., rates)` returns the reaction terms $f$, one array per species |
 | `.cleanup(enable=True)` | the clean-up sweep for the marked species (on by default) |
 | `.run(mode, L, K, pde_multiple=4, total_time, dt, init_counts, init_pde=None, repeats=1, output="single", seed=0, parallel=False, progress=True)` | `mode`: `"hybrid"`, `"ssa"`, `"pde"`; `output`: `"single"`, `"mean"`, `"trajectories"`, `"final"`; repeat $i$ uses seed `seed + i` |
-| `Results` | `.time`, `.ssa` (species, K, T), `.pde` (species, K·P, T), `.balance`, `.mass()`, `.density()`, `.total()`, `.save(path)`; `srcm_lite.load(path)` |
+| results | srcm 1.7.1's containers: `SimulationResults` (`"single"`/`"mean"`: `.time`, `.ssa` (species, K, T), `.pde` (species, K·P, T), `.balance`), `TrajectoryResults` (a leading repeats axis), `FinalResult` (`.final_ssa`, `.final_pde`, `.t_final`), `PDEResults`; `.coarse_mass()` = particles + continuous mass per compartment. A pure SSA run has `pde=None` and `pde_multiple=1` |
+| `ResultsIO.save(results, path, meta=meta)`, `ResultsIO.load(path)` | srcm's `.npz` layout: files are interchangeable with srcm 1.7.1 |
+| `PDEModel(species, boundary).diffusion(...).pde(fn).run(L, K, total_time, dt, init)` | srcm's pure PDE model: `fn(U, ..., x)`, `K` PDE cells, `init` densities; same RK4 and stencil as the hybrid |
+| meta | srcm's keys; `meta["cleanup"]["species"]` are the marked species, `["lambda_max"]` is Λ |
 | `srcm_lite.plotting` | `plot_snapshots`, `plot_wavespeed`, `plot_total_mass`, `plot_hde` |
 | `srcm_lite.animation` | `animate(hybrid, path, ssa=None, pde=None, fps=20, step=1)`: `.mp4` (needs ffmpeg) or `.gif` |
-| `srcm_lite` | `front_position`, `fit_wavespeed`, `hde` |
+| `srcm_lite` | `front_position`, `fit_wavespeed`, `hde`; srcm's `load_results` (a handle with `.coarse_mass()`) and `compute_hde_curves(srcm, ssa, ssa2, pde)` for saved runs. srcm's other analysis tools and figures read srcm-lite's files unchanged |
 
 ## Using an AI agent
 
@@ -250,11 +253,12 @@ save, so the pure SSA can be faster. Ensembles run in parallel across cores with
 
 ## Verification
 
-`pytest` runs 38 tests: the method's claims on hand-built states (conservation of particles +
-continuous mass + balance, the split keeps mass and first moment, capped direct conversion never
-goes negative),
-results known exactly (decay, diffusion, the production–degradation steady state), and the
-Jacobian rule on standard systems.
+`pytest` runs 75 tests (the 38 that compare with srcm 1.7.1 are skipped when it is not
+installed): the method's claims on hand-built states (conservation of particles + continuous
+mass + balance, the split keeps mass and first moment, capped direct conversion never goes
+negative), results known exactly (decay, diffusion, the production–degradation steady state), and the
+Jacobian rule on standard systems; and the results, metadata and `.npz` files against srcm
+1.7.1's (the same containers and shapes, files each reads from the other, the same HDE curves).
 
 The results in the paper were produced with the main SRCM project (srcm v1.7.1).
 srcm-lite gives **bit-identical runs** to it for the same random seed: every particle count,

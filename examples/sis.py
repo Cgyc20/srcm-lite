@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
-from srcm_lite import SRCMModel
+from srcm_lite import ResultsIO, SRCMModel
 from srcm_lite.plotting import plot_snapshots, plot_total_mass
 
 model = (
@@ -33,11 +33,11 @@ if __name__ == "__main__":
     run = dict(L=40.0, K=K, total_time=30.0, dt=0.05, init_counts=init,
                repeats=args.repeats, output="mean")
     hybrid, meta = model.run(mode="hybrid", **run)
-    ssa, _ = model.run(mode="ssa", **run)
-    pde, _ = model.run(mode="pde", **run)
-    print("marked species:", meta["cleanup"]["marked"])
-    for name, res in [("hybrid", hybrid), ("ssa", ssa), ("pde", pde)]:
-        res.save(out / f"{name}.npz")
-    plot_snapshots(hybrid, [0, 10, 20, 30], ssa=ssa, pde=pde).savefig(out / "snapshots.pdf")
+    ssa, meta_ssa = model.run(mode="ssa", **run)
+    pde, meta_pde = model.run(mode="pde", **run)
+    print("marked species:", meta["cleanup"]["species"])
+    for name, res, m in [("hybrid", hybrid, meta), ("ssa", ssa, meta_ssa), ("pde", pde, meta_pde)]:
+        ResultsIO.save(res, out / f"{name}.npz", meta=m)
+    plot_snapshots(hybrid, [0, 10, 20, 30], ssa=ssa, pde=pde, meta=meta).savefig(out / "snapshots.pdf")
     plot_total_mass({"hybrid (SRCM)": hybrid, "pure SSA": ssa, "pure PDE": pde}).savefig(out / "total_mass.pdf")
     print("saved to", out)

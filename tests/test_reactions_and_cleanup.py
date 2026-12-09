@@ -64,7 +64,6 @@ def test_jacobian_rule():
 
 
 def test_developer_options_are_refused():
-    with pytest.raises(NotImplementedError):
-        SRCMModel(["U"]).developer(removal="prob")
+    assert not hasattr(SRCMModel(["U"]), "developer")   # the method only
     with pytest.raises(TypeError):
         SRCMModel(["U"]).conversion(threshold=5, removal="prob")

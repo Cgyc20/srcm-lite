@@ -62,5 +62,47 @@ class Domain:
         """Fine-cell centres."""
         return (np.arange(self.n_pde) + 0.5) * self.dx
 
-    def to_dict(self) -> dict:
-        return {"L": float(self.L), "K": int(self.K), "P": int(self.P), "boundary": self.boundary}
+    # ------------------------------------------------------------------
+    # srcm's names for the same things, so results read exactly like srcm's
+    # ------------------------------------------------------------------
+    @property
+    def length(self) -> float:
+        return self.L
+
+    @property
+    def n_ssa(self) -> int:
+        return self.K
+
+    @property
+    def pde_multiple(self) -> int:
+        return self.P
+
+    @property
+    def inv_h(self) -> float:
+        return 1.0 / self.h
+
+    @property
+    def starts(self) -> np.ndarray:
+        """First fine cell of each compartment."""
+        return np.arange(self.K, dtype=int) * self.P
+
+    @property
+    def ends(self) -> np.ndarray:
+        """One past the last fine cell of each compartment."""
+        return self.starts + self.P
+
+    @property
+    def ssa_x(self) -> np.ndarray:
+        """Left edges of the compartments (srcm's convention)."""
+        return np.linspace(0.0, self.L - self.h, self.K)
+
+    @property
+    def pde_x(self) -> np.ndarray:
+        """srcm's PDE coordinates: n_pde points evenly spaced from 0 to L inclusive (not the
+        cell centres, which are x_cells). Kept as srcm has it, so plots match."""
+        return np.linspace(0.0, self.L, self.n_pde)
+
+    def to_metadata(self) -> dict:
+        """The domain as srcm writes it into run metadata."""
+        return {"length": float(self.L), "n_ssa": int(self.K), "pde_multiple": int(self.P),
+                "boundary": str(self.boundary)}

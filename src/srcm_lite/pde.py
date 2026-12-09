@@ -1,14 +1,29 @@
-"""The deterministic part: the Laplacian, the right-hand side, and RK4.
+"""The deterministic part: the Laplacian, the right-hand side, RK4, and PDEModel
+(a pure PDE run, the mean-field reference).
 
 The user writes only the reaction terms f(u); diffusion D u_xx is added here
-with the three-point finite-difference stencil on the PDE cells.
+with the three-point finite-difference stencil on the PDE cells. The hybrid's PDE
+half and PDEModel use the same functions.
+
+    results, meta = (PDEModel(["U"]).diffusion(U=1.0)
+                     .pde(lambda U, x: (U * (1 - U),))
+                     .run(L=100.0, K=400, total_time=20.0, dt=0.01, init={"U": u0}))
+
+PDEModel follows srcm's PDEModel: fn receives the fields and then x (the left edges of the
+K cells, as in srcm) instead of the rates, K is the number of PDE cells, and the result is
+a PDEResults on Domain(L, K, 1).
 """
 from __future__ import annotations
 
-from typing import Callable, Dict
+import warnings
+from typing import Any, Callable, Dict, List
 
 import numpy as np
 from tqdm.auto import tqdm
+
+from . import __version__
+from .domain import Domain
+from .results import PDEResults
 
 
 def laplacian(C: np.ndarray, boundary: str) -> np.ndarray:
@@ -35,11 +50,11 @@ def rk4_step(y: np.ndarray, dt: float, rhs: Callable[[np.ndarray], np.ndarray]) 
     return y + (dt / 6.0) * (k1 + 2 * k2 + 2 * k3 + k4)
 
 
-def reaction_terms(user_fn: Callable, n_species: int) -> Callable[[np.ndarray, Dict[str, float]], np.ndarray]:
+def reaction_terms(user_fn: Callable, n_species: int) -> Callable[[np.ndarray, Any], np.ndarray]:
     """Wrap the user's pde(...) function, fn(U, V, ..., rates) -> (fU, fV, ...),
-    into f(C, rates) -> array of shape C.shape."""
+    into f(C, rates) -> array of shape C.shape. (PDEModel passes x in place of rates.)"""
 
-    def f(C: np.ndarray, rates: Dict[str, float]) -> np.ndarray:
+    def f(C: np.ndarray, rates: Any) -> np.ndarray:
         out = user_fn(*[C[i] for i in range(n_species)], rates)
         if isinstance(out, np.ndarray):
             arr = out.astype(float, copy=False)
@@ -74,3 +89,70 @@ def run_pde(rhs, v0: np.ndarray, n_steps: int, dt: float, progress: bool = False
         v = rk4_step(v, dt, rhs)
         out[..., n + 1] = v
     return out
+
+
+def check_time_step(D: np.ndarray, dx: float, dt: float) -> None:
+    """RK4 on the diffusion stencil is stable for D dt / dx^2 up to about 0.69;
+    beyond about 0.5 it is already inaccurate."""
+    ratio = float(np.max(D)) * dt / dx ** 2
+    if ratio > 0.5:
+        warnings.warn(
+            f"D*dt/dx^2 = {ratio:.2f} > 0.5: the PDE step may be inaccurate, and above "
+            f"about 0.69 it is unstable (negative densities). Use dt <= {0.5 * dx**2 / np.max(D):.3g}.",
+            stacklevel=3,
+        )
+
+
+class PDEModel:
+    """A pure PDE run (srcm's PDEModel, 1D)."""
+
+    def __init__(self, species: List[str], boundary: str = "zero-flux") -> None:
+        if not species or len(set(species)) != len(species):
+            raise ValueError("species must be a non-empty list of distinct names")
+        if boundary not in ("zero-flux", "periodic"):
+            raise ValueError("boundary must be 'zero-flux' or 'periodic'")
+        self.species, self.boundary = list(species), boundary
+        self._D: Dict[str, float] = {}
+        self._fn: Callable | None = None
+
+    def diffusion(self, **D: float) -> "PDEModel":
+        if set(D) != set(self.species):
+            raise ValueError(f"give one diffusion coefficient per species: {self.species}")
+        if any(float(x) < 0 for x in D.values()):
+            raise ValueError("diffusion coefficients must be >= 0")
+        self._D = {s: float(D[s]) for s in self.species}
+        return self
+
+    def pde(self, fn: Callable) -> "PDEModel":
+        """fn(U, V, ..., x) -> (fU, fV, ...): the reaction terms only."""
+        self._fn = fn
+        return self
+
+    def run(self, *, L: float, K: int, total_time: float, dt: float,
+            init: Dict[str, np.ndarray], progress: bool = False):
+        """K PDE cells of width L/K; init gives the density on them, (K,) per species.
+        Recorded at t = 0, dt, ..., the same times as a hybrid or SSA run. Returns (results, meta)."""
+        if not self._D or self._fn is None:
+            raise ValueError("call diffusion(...) and pde(...) before run()")
+        if int(K) != K or K <= 2:
+            raise ValueError("K must be an integer > 2")
+        if total_time <= 0 or dt <= 0:
+            raise ValueError("total_time and dt must be > 0")
+        if set(init) != set(self.species):
+            raise ValueError(f"init needs exactly the species {self.species}")
+        d = Domain(float(L), int(K), 1, self.boundary)
+        v0 = np.array([np.asarray(init[s], dtype=float) for s in self.species])
+        if v0.shape != (len(self.species), d.K):
+            raise ValueError(f"each initial condition must have shape ({d.K},)")
+        D = np.array([self._D[s] for s in self.species])
+        check_time_step(D, d.dx, dt)
+        x = np.linspace(0.0, d.L - d.dx, d.K)          # srcm passes the left cell edges
+        rhs = make_rhs(reaction_terms(self._fn, len(self.species)), x, D, d.dx, d.boundary)
+        n_steps = int(np.floor(total_time / dt)) + 1
+        v = run_pde(rhs, v0, n_steps, dt, progress=progress)
+        results = PDEResults(np.arange(n_steps) * dt, v, d, list(self.species))
+        meta = {"model": "pde", "species": list(self.species), "boundary": self.boundary,
+                "L": float(L), "K": int(K), "dx": d.dx, "dt": float(dt),
+                "total_time": float(total_time), "diffusion": dict(self._D),
+                "srcm_lite": __version__}
+        return results, meta

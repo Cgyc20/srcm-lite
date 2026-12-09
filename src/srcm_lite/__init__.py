@@ -3,10 +3,26 @@ current settings (the conversion balance, the clean-up sweep over continuous sub
 mass with first-moment splits, and the Jacobian rule)."""
 __version__ = "0.1.0"
 
-from .analysis import fit_wavespeed, front_position, hde, normalise  # noqa: E402
+from .analysis import (  # noqa: E402
+    compute_hde_curves,
+    fit_wavespeed,
+    front_position,
+    hde,
+    load_results,
+    normalise,
+)
 from .domain import Domain  # noqa: E402
 from .model import SRCMModel  # noqa: E402
-from .results import Results, ResultsIO, load  # noqa: E402
+from .pde import PDEModel  # noqa: E402
+from .results import (  # noqa: E402
+    FinalResult,
+    PDEResults,
+    ResultsIO,
+    SimulationResults,
+    TrajectoryResults,
+)
 
-__all__ = ["SRCMModel", "Domain", "Results", "ResultsIO", "load",
+__all__ = ["SRCMModel", "PDEModel", "Domain", "ResultsIO",
+           "SimulationResults", "TrajectoryResults", "FinalResult", "PDEResults",
+           "load_results", "compute_hde_curves",
            "front_position", "fit_wavespeed", "hde", "normalise", "__version__"]

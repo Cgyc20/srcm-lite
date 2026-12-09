@@ -12,7 +12,7 @@ from pathlib import Path
 
 import numpy as np
 
-from srcm_lite import SRCMModel
+from srcm_lite import ResultsIO, SRCMModel
 from srcm_lite.animation import animate
 from srcm_lite.plotting import plot_snapshots, plot_total_mass, plot_wavespeed
 
@@ -42,15 +42,15 @@ if __name__ == "__main__":
                repeats=args.repeats, output="mean", parallel=args.parallel)
 
     hybrid, meta = model.run(mode="hybrid", **run)
-    ssa, _ = model.run(mode="ssa", **run)
-    pde, _ = model.run(mode="pde", **run)
-    for name, res in [("hybrid", hybrid), ("ssa", ssa), ("pde", pde)]:
-        res.save(out / f"{name}.npz")
-    print("marked species:", meta["cleanup"]["marked"], " Lambda:", meta["cleanup"]["Lambda"])
+    ssa, meta_ssa = model.run(mode="ssa", **run)
+    pde, meta_pde = model.run(mode="pde", **run)
+    for name, res, m in [("hybrid", hybrid, meta), ("ssa", ssa, meta_ssa), ("pde", pde, meta_pde)]:
+        ResultsIO.save(res, out / f"{name}.npz", meta=m)
+    print("marked species:", meta["cleanup"]["species"], " Lambda:", meta["cleanup"]["lambda_max"])
 
     runs = {"hybrid (SRCM)": hybrid, "pure SSA": ssa, "pure PDE": pde}
-    plot_snapshots(hybrid, [0, 10, 20, 30], ssa=ssa, pde=pde).savefig(out / "snapshots.pdf")
+    plot_snapshots(hybrid, [0, 10, 20, 30], ssa=ssa, pde=pde, meta=meta).savefig(out / "snapshots.pdf")
     plot_wavespeed(runs, level=20.0, c_star=2 * np.sqrt(r * D)).savefig(out / "wavespeed.pdf")
     plot_total_mass(runs).savefig(out / "total_mass.pdf")
-    animate(hybrid, out / "fkpp.gif", ssa=ssa, pde=pde, step=4)
+    animate(hybrid, out / "fkpp.gif", ssa=ssa, pde=pde, step=4, meta=meta)
     print("saved to", out)

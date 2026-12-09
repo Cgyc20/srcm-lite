@@ -35,12 +35,12 @@ balance, not "balanced conversion"; capped direct conversion (mass removed ρ_k)
 | `_kernels.py` | numba loops: `stochastic_interval`, `refresh_compartment`/`refresh_all`, `capped_removal`, `credit_balance`, `ssa_run`; the records `Grid`, `SpeciesParams`, `ChannelTable`, `SSASpecies`, `ReactionTable`; `Uniforms`, `range_sum`. |
 | `reactions.py` | `Reaction`, `Channel`, `channels_for`: split each reaction into hybrid channels (kinds `zero_order`, `first_order`, `same_two_particles`, `same_mixed`, `two_particles`, `particle_continuous`, `continuous_particle`), what they change, propensities. |
 | `cleanup.py` | Jacobian rule (`growing_species`, `restricted_jacobian`). |
-| `pde.py` | Laplacian stencil, RK4, user-RHS wrapper, pure PDE run. |
+| `pde.py` | Laplacian stencil, RK4, user-RHS wrapper, pure PDE run, `PDEModel` (srcm's pure PDE builder), the time-step check. |
 | `ssa.py` | Pure SSA reference (`SSAEngine`). |
-| `model.py` | `SRCMModel` builder + `run()` (modes hybrid/ssa/pde; outputs single/mean/trajectories/final). |
-| `domain.py` | `Domain` (L, K, P, boundary). |
-| `results.py` | `Results`, `load`, `ResultsIO` (srcm-compatible call shape). |
-| `analysis.py`, `plotting.py`, `animation.py` | front/wavespeed, HDE; paper figures; mp4/gif animation. |
+| `model.py` | `SRCMModel` builder + `run()` (modes hybrid/ssa/pde; outputs single/mean/trajectories/final), srcm's run metadata. |
+| `domain.py` | `Domain` (L, K, P, boundary), with srcm's names as aliases. |
+| `results.py` | srcm 1.7.1's containers (`SimulationResults`, `TrajectoryResults`, `FinalResult`, `PDEResults`) and `ResultsIO` in srcm's `.npz` layout. |
+| `analysis.py`, `plotting.py`, `animation.py` | front/wavespeed, HDE, srcm's `load_results`/`compute_hde_curves`; paper figures; mp4/gif animation. |
 | `verification/` | `systems.py` (shared test systems), `compare_with_srcm.py`. |
 
 Propensity vector layout (must match srcm exactly): blocks of K,
@@ -62,12 +62,14 @@ reaction.
    that take continuous mass fire only where every cell holds ≥ 1/h.
 4. **PDE RHS = reaction terms only**, and no zero-order terms (they make particles).
 5. **The method's current settings only.** No developer options; refuse them with a clear error.
+6. **srcm 1.7.1's outputs.** run() returns srcm's containers with its shapes and dtypes, meta has
+   srcm's keys, and `ResultsIO` writes srcm's `.npz` layout (`tests/test_srcm_format.py`).
 
 ## Where things go
 
 - A change to the method → discuss first; it must land in srcm and srcm-lite together
   and keep `pytest` (including `test_same_as_srcm.py`) green.
-- New analysis or a new figure → `analysis.py` / `plotting.py`, taking `Results`.
+- New analysis or a new figure → `analysis.py` / `plotting.py`, taking the result containers.
 - New example → `examples/`, runnable as `python examples/<name>.py --out ...`.
 - Never add 2D, a CLI or a web app here: those belong in srcm.
 - Any sum inside the kernels must use `range_sum`/`pairwise_sum` (numpy's order), and random

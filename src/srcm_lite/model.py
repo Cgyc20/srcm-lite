@@ -16,10 +16,13 @@
 pde(fn): fn(U, V, ..., rates) returns the reaction terms only, one array per
 species; diffusion is added by the solver. Do not include zero-order (production)
 terms: production makes particles, and they reach the PDE by conversion.
+
+run() returns srcm 1.7.1's containers and metadata (see results.py): a SimulationResults
+for output "single" or "mean", a TrajectoryResults for "trajectories", a FinalResult for
+"final"; mode="pde" gives a PDEResults on the same fine cells.
 """
 from __future__ import annotations
 
-import warnings
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Union
 
@@ -30,9 +33,9 @@ from . import __version__
 from .cleanup import growing_species
 from .domain import Domain
 from .hybrid import HybridEngine
-from .pde import make_rhs, reaction_terms, run_pde
+from .pde import check_time_step, make_rhs, reaction_terms, run_pde
 from .reactions import Reaction, channels_for
-from .results import Results
+from .results import FinalResult, PDEResults, SimulationResults, TrajectoryResults
 from .ssa import SSAEngine
 
 _METHOD_ONLY = (
@@ -49,8 +52,9 @@ class SRCMModel:
     _D: Optional[Dict[str, float]] = None
     _rates: Dict[str, float] = field(default_factory=dict)
     _reactions: List[Reaction] = field(default_factory=list)
+    _labels: List[Optional[str]] = field(default_factory=list)
     _threshold: Any = None
-    _gamma: Any = 1.0
+    _gamma: Any = None
     _pde_fn: Any = None
     _cleanup: bool = True
 
@@ -81,6 +85,7 @@ class SRCMModel:
             if s not in self.species:
                 raise ValueError(f"unknown species {s!r}")
         self._reactions.append(Reaction(dict(reactants), dict(products), str(rate)))
+        self._labels.append(label)
         return self
 
     def conversion(self, *, threshold: Any, rate: Any = 1.0, **other: Any) -> "SRCMModel":
@@ -104,9 +109,6 @@ class SRCMModel:
         self._cleanup = bool(enable)
         return self
 
-    def developer(self, **options: Any) -> "SRCMModel":
-        raise NotImplementedError(_METHOD_ONLY)
-
     # ------------------------------------------------------------------
     # running
     # ------------------------------------------------------------------
@@ -117,8 +119,9 @@ class SRCMModel:
             parallel: bool = False, n_jobs: int = -1, progress: bool = True, **ignored: Any):
         """Run the model. Returns (results, meta).
 
-        mode    "hybrid" (SRCM), "ssa" (pure SSA) or "pde" (pure PDE on the same PDE
-                cells, starting from the same total density)
+        mode    "hybrid" (SRCM), "ssa" (pure SSA, recorded with pde_multiple = 1 and
+                pde = None) or "pde" (pure PDE on the same PDE cells, starting from the
+                same total density; always one PDEResults)
         output  "single" (one run, seed), "mean" (mean of `repeats` runs, seeds
                 seed, seed+1, ...), "trajectories" (all of them), "final" (all of them,
                 last time only)
@@ -133,20 +136,16 @@ class SRCMModel:
             raise ValueError("total_time and dt must be > 0")
         if self._D is None:
             raise ValueError("call diffusion(...) before run()")
-        d = Domain(float(L), int(K), int(pde_multiple), self.boundary)
+        # a pure SSA run is recorded with pde_multiple = 1, as srcm does
+        d = Domain(float(L), int(K), 1 if mode == "ssa" else int(pde_multiple), self.boundary)
         n = len(self.species)
         D = np.array([self._D[s] for s in self.species])
         X0 = self._field(init_counts, (d.K,), int, "init_counts")
-        v0 = (np.zeros((n, d.n_pde)) if init_pde is None
+        v0 = (np.zeros((n, d.n_pde)) if init_pde is None or mode == "ssa"
               else self._field(init_pde, (d.n_pde,), float, "init_pde"))
-        meta: Dict[str, Any] = {
-            "srcm_lite": __version__, "mode": mode, "output": output, "repeats": int(repeats),
-            "seed": int(seed), "total_time": float(total_time), "dt": float(dt),
-            "domain": d.to_dict(), "species": list(self.species), "diffusion": dict(self._D),
-            "rates": dict(self._rates),
-            "reactions": [{"reactants": r.reactants, "products": r.products, "rate": r.rate}
-                          for r in self._reactions],
-        }
+        meta = self._metadata(mode, d, output, 1 if output == "single" else int(repeats))
+        meta.update({"total_time": float(total_time), "dt": float(dt), "seed": int(seed),
+                     "srcm_lite": __version__})
 
         if mode == "ssa":
             engine = SSAEngine(d, self.species, D, self._reactions, self._rates)
@@ -158,30 +157,33 @@ class SRCMModel:
             if self._pde_fn is None:
                 raise ValueError("call pde(...) before a hybrid or PDE run")
             f = reaction_terms(self._pde_fn, n)
-            self._check_time_step(D, d, dt)
+            check_time_step(D, d.dx, dt)
             if mode == "pde":
                 # the same initial total density, all of it in the PDE
                 v_start = v0 + np.repeat(X0 / d.h, d.P, axis=1)
                 rhs = make_rhs(f, self._rates, D, d.dx, d.boundary)
                 n_steps = int(np.floor(total_time / dt)) + 1
                 v = run_pde(rhs, v_start, n_steps, dt, progress=progress)
-                res = Results(np.arange(n_steps) * dt, None, v, d, list(self.species), "pde",
-                              "single", meta=meta)
-                return res, meta
+                return PDEResults(np.arange(n_steps) * dt, v, d, list(self.species)), meta
             engine = self._hybrid_engine(d, D, f, X0, v0, meta)
 
             def one(sd, bar=False):
                 return engine.run(X0, v0, total_time, dt, sd, progress=bar)
 
+        species = list(self.species)
         if output == "single":
             time, X, v, b = one(int(seed), bar=progress)
-            res = Results(time, X, v, d, list(self.species), mode, "single", b, meta)
-            return res, meta
+            return SimulationResults(time, X, v, d, species, "single", b), meta
 
         if repeats < 1:
             raise ValueError("repeats must be >= 1")
         label = {"hybrid": "SRCM (hybrid)", "ssa": "SSA"}[mode]
-        runs = _run_many(one, [int(seed) + r for r in range(repeats)], parallel, n_jobs, progress,
+        if output == "final":
+            def keep(sd, bar=False):          # keep only the last time of each run
+                return tuple(None if a is None else a[..., -1] for a in one(sd, bar))
+        else:
+            keep = one
+        runs = _run_many(keep, [int(seed) + r for r in range(repeats)], parallel, n_jobs, progress,
                          f"{label}, {repeats} runs" + (" in parallel" if parallel else ""))
         time = runs[0][0]
         if output == "mean":
@@ -192,15 +194,31 @@ class SRCMModel:
                     if sums[i] is not None:
                         sums[i] += run[i + 1]
             X, v, b = [None if s is None else s / repeats for s in sums]
-            return Results(time, X, v, d, list(self.species), mode, "mean", b, meta), meta
-        stack = [None if runs[0][i] is None else np.stack([r[i].astype(float) for r in runs])
-                 for i in (1, 2, 3)]
+            return SimulationResults(time, X, v, d, species, "mean", b), meta
+        X, v, b = [None if runs[0][i] is None else np.stack([r[i] for r in runs]) for i in (1, 2, 3)]
         if output == "final":
-            stack = [None if s is None else s[..., -1:] for s in stack]
-            time = time[-1:]
-        res = Results(time, stack[0], stack[1], d, list(self.species), mode, "trajectories",
-                      stack[2], meta)
-        return res, meta
+            if v is None:                     # pure SSA: srcm stores a zero PDE
+                v = np.zeros((repeats, n, d.n_pde))
+            return FinalResult(X, v, float(time), d, species), meta
+        return TrajectoryResults(time, X.astype(float), v, d, species, b), meta   # float, as srcm
+
+    def _metadata(self, mode: str, d: Domain, output: str, repeats: int) -> Dict[str, Any]:
+        """The run metadata, with srcm 1.7.1's keys (the hybrid adds "cleanup")."""
+        meta: Dict[str, Any] = {
+            "model": "SRCMModel", "mode": mode, "species": list(self.species),
+            "boundary": self.boundary, "diffusion_rates": dict(self._D),
+            "reaction_rates": dict(self._rates), "removal": "balanced",
+            "output": output, "repeats": repeats,
+            "reactions": [{"reactants": dict(r.reactants), "products": dict(r.products),
+                           "rate_name": r.rate, "label": lab}
+                          for r, lab in zip(self._reactions, self._labels)],
+            "domain": d.to_metadata(),
+        }
+        if self._threshold is not None:
+            meta["conversion_threshold"] = self._threshold
+        if self._gamma is not None:
+            meta["conversion_rate"] = self._gamma
+        return meta
 
     # ------------------------------------------------------------------
     def _hybrid_engine(self, d: Domain, D, f, X0, v0, meta) -> HybridEngine:
@@ -217,38 +235,26 @@ class SRCMModel:
             raise ValueError(f"no value given in rates(...) for {missing}")
 
         # Jacobian rule, from the initial total density in each compartment
-        marked, Lam = [], None
+        marked: List[str] = []
         if self._cleanup:
             start = (X0.astype(float) + d.compartment_mass(v0)) / d.h
             marked, info = growing_species(f, dict(self._rates), self.species, start)
             Lam = info["Lambda"]
-        meta.update({
-            "thresholds": {s: [float(theta_cd[i]), float(theta_dc[i])] for i, s in enumerate(self.species)},
-            "gamma": {s: float(gamma[i]) for i, s in enumerate(self.species)},
-            "cleanup": {"enabled": self._cleanup, "marked": marked, "Lambda": Lam},
-        })
+            # recorded under srcm's keys: species = the marked species, lambda_max = Lambda
+            cleanup = {"mode": "jacobian", "engine_mode": "always" if marked else "off",
+                       "species": marked, "lambda_max": Lam, "switch": False,
+                       "gamma": None, "Da": None, "treatment": None}
+            if marked:
+                g = min(float(gamma[self.species.index(s)]) for s in marked)
+                cleanup.update(gamma=g, Da=Lam / g if g > 0 else float("inf"), treatment="convert")
+        else:
+            cleanup = {"mode": "off", "engine_mode": "off", "species": [], "lambda_max": None}
+        meta["cleanup"] = {**cleanup, "resolve": "nopush", "rate": None}
         return HybridEngine(d, self.species, D, channels, dict(self._rates), f, theta_cd, theta_dc,
                             gamma, np.array([s in marked for s in self.species]))
 
     def _thresholds(self):
-        thr, n = self._threshold, len(self.species)
-        if isinstance(thr, dict):
-            if set(thr) != set(self.species):
-                raise ValueError(f"give a threshold for every species: {self.species}")
-            pairs = [thr[s] if isinstance(thr[s], (list, tuple, np.ndarray)) else (thr[s], thr[s])
-                     for s in self.species]
-        elif isinstance(thr, (list, tuple)) and len(thr) == 2 and all(
-                isinstance(t, (int, float)) for t in thr):
-            pairs = [thr] * n              # one [Theta_cd, Theta_dc] pair for every species
-        elif isinstance(thr, (list, tuple)) and len(thr) == n:
-            pairs = [(t, t) for t in thr]  # one threshold per species
-        elif isinstance(thr, (int, float)):
-            pairs = [(thr, thr)] * n
-        else:
-            raise ValueError("threshold must be a number, a [Theta_cd, Theta_dc] pair, or a dict per species")
-        if any(len(p) != 2 for p in pairs):
-            raise ValueError("each threshold pair must be [Theta_cd, Theta_dc]")
-        return (np.array([float(p[0]) for p in pairs]), np.array([float(p[1]) for p in pairs]))
+        return threshold_pairs(self._threshold, self.species)
 
     def _per_species(self, x: Any, name: str) -> np.ndarray:
         if isinstance(x, dict):
@@ -270,17 +276,28 @@ class SRCMModel:
             raise ValueError(f"{name} must have shape {shape} per species, got {arr.shape}")
         return arr
 
-    @staticmethod
-    def _check_time_step(D, d: Domain, dt: float) -> None:
-        """RK4 on the diffusion stencil is stable for D dt / dx^2 up to about 0.69;
-        beyond about 0.5 it is already inaccurate."""
-        ratio = float(np.max(D)) * dt / d.dx ** 2
-        if ratio > 0.5:
-            warnings.warn(
-                f"D*dt/dx^2 = {ratio:.2f} > 0.5: the PDE step may be inaccurate, and above "
-                f"about 0.69 it is unstable (negative densities). Use dt <= {0.5 * d.dx**2 / np.max(D):.3g}.",
-                stacklevel=3,
-            )
+
+def threshold_pairs(thr: Any, species: List[str]):
+    """(Theta_cd, Theta_dc) arrays, one entry per species, from a threshold as given to
+    conversion(threshold=...) (also stored as meta["conversion_threshold"])."""
+    n = len(species)
+    if isinstance(thr, dict):
+        if set(thr) != set(species):
+            raise ValueError(f"give a threshold for every species: {species}")
+        pairs = [thr[s] if isinstance(thr[s], (list, tuple, np.ndarray)) else (thr[s], thr[s])
+                 for s in species]
+    elif isinstance(thr, (list, tuple)) and len(thr) == 2 and all(
+            isinstance(t, (int, float)) for t in thr):
+        pairs = [thr] * n              # one [Theta_cd, Theta_dc] pair for every species
+    elif isinstance(thr, (list, tuple)) and len(thr) == n:
+        pairs = [(t, t) for t in thr]  # one threshold per species
+    elif isinstance(thr, (int, float)):
+        pairs = [(thr, thr)] * n
+    else:
+        raise ValueError("threshold must be a number, a [Theta_cd, Theta_dc] pair, or a dict per species")
+    if any(len(p) != 2 for p in pairs):
+        raise ValueError("each threshold pair must be [Theta_cd, Theta_dc]")
+    return (np.array([float(p[0]) for p in pairs]), np.array([float(p[1]) for p in pairs]))
 
 
 def _run_many(one, seeds, parallel: bool, n_jobs: int, progress: bool, desc: str):

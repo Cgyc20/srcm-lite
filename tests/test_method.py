@@ -67,7 +67,7 @@ def test_closed_system_conserves_particles_plus_continuous_mass_plus_balance():
     from systems import CASES
     build, kw = CASES["diffusion"]
     res, _ = build(SRCMModel).run(mode="hybrid", seed=4, **kw)
-    total = res.ssa.sum(axis=(0, 1)) + res.pde_mass().sum(axis=(0, 1)) + res.balance.sum(axis=(0, 1))
+    total = res.ssa.sum(axis=(0, 1)) + (res.coarse_mass() - res.ssa).sum(axis=(0, 1)) + res.balance.sum(axis=(0, 1))
     assert np.allclose(total, total[0], atol=1e-9)
     assert np.abs(res.balance).max() < 1.0
 
