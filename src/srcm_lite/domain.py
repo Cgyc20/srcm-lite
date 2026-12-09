@@ -49,7 +49,11 @@ class Domain:
 
     def compartment_mass(self, v: np.ndarray) -> np.ndarray:
         """Continuous mass of each compartment, Y_k = (sum of v over its cells) * dx.
-        v has shape (n_species, n_pde); the result (n_species, K)."""
+        v has shape (n_species, n_pde); the result (n_species, K).
+
+        The reshape views v as (n_species, K, P), one row of P cells per compartment, and
+        sums each row: the same as v[i, self.cells(k)].sum() for every i and k, without a
+        Python loop (this runs every time step)."""
         return v.reshape(v.shape[0], self.K, self.P).sum(axis=2) * self.dx
 
     @property
@@ -67,18 +71,22 @@ class Domain:
     # ------------------------------------------------------------------
     @property
     def length(self) -> float:
+        """srcm's name for L."""
         return self.L
 
     @property
     def n_ssa(self) -> int:
+        """srcm's name for K."""
         return self.K
 
     @property
     def pde_multiple(self) -> int:
+        """srcm's name for P."""
         return self.P
 
     @property
     def inv_h(self) -> float:
+        """1/h: one particle's worth of density."""
         return 1.0 / self.h
 
     @property

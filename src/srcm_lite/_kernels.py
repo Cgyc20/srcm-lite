@@ -355,7 +355,9 @@ def stochastic_interval(t, t_end, X, v, Y, propensities, balance, random, next_r
         if t + tau >= t_end:
             return t, next_random, True          # the next event would fall after t_end
         t += tau
-        block, k = divmod(choose_event(propensities, total, r_choose), K)
+        event = choose_event(propensities, total, r_choose)
+        block = event // K                       # which block of propensities (see above)
+        k = event % K                            # which compartment
 
         # --- carry it out ---
         if block < n:                            # a particle of species i jumps
@@ -460,7 +462,9 @@ def ssa_run(t, total_time, dt, X, X_out, last_recorded, propensities, random, ne
             X_out[:, :, last_recorded] = X
         t = t_next
 
-        block, k = divmod(choose_event(propensities, total, r_choose), K)
+        event = choose_event(propensities, total, r_choose)
+        block = event // K                       # which block of propensities (see above)
+        k = event % K                            # which compartment
         if block < n:                            # a particle of species i jumps
             i = block
             if X[i, k] <= 0:

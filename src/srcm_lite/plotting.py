@@ -65,16 +65,21 @@ def thresholds_of(meta: Optional[dict], species: str):
 
 
 def threshold_lines(ax, h: float, thresholds: Sequence[float]):
-    """The conversion thresholds Theta_cd, Theta_dc as horizontal lines (in density)."""
-    lines = []
-    for i, th in enumerate(sorted(thresholds)):
-        name = ["cd", "dc"][i % 2]
-        lines.append(ax.axhline(th / h, color=THRESHOLD_COLOUR, ls=[":", "--"][i % 2],
-                                lw=1.2, zorder=1, label=rf"$\Theta_{{{name}}}$ = {th:g} particles"))
-    return lines
+    """The conversion thresholds [Theta_cd, Theta_dc] (in particles per compartment) as
+    horizontal lines at the matching densities: Theta_cd dotted, Theta_dc dashed."""
+    if not thresholds:
+        return []
+    theta_cd, theta_dc = sorted(thresholds)
+    return [
+        ax.axhline(theta_cd / h, color=THRESHOLD_COLOUR, ls=":", lw=1.2, zorder=1,
+                   label=rf"$\Theta_{{cd}}$ = {theta_cd:g} particles"),
+        ax.axhline(theta_dc / h, color=THRESHOLD_COLOUR, ls="--", lw=1.2, zorder=1,
+                   label=rf"$\Theta_{{dc}}$ = {theta_dc:g} particles"),
+    ]
 
 
-def _frame(res: Any, t: float) -> int:
+def nearest_frame(res: Any, t: float) -> int:
+    """The index of the recorded time closest to t."""
     return int(np.argmin(np.abs(res.time - t)))
 
 
@@ -84,35 +89,43 @@ def plot_snapshots(hybrid, times: Sequence[float], ssa=None, pde=None,
     (light); outline: hybrid total; dashed line: hybrid PDE; solid line: pure PDE.
     All as densities (per unit length). meta: the hybrid's, to draw its thresholds."""
     plt.rcParams.update(PAPER_STYLE)
-    d = hybrid.domain
-    xs = np.arange(d.K) * d.h
+    domain = hybrid.domain
+    h = domain.h
+    left_edges = np.arange(domain.K) * h               # bars start at each compartment's left edge
     n = hybrid.n_species
-    total = hybrid.coarse_mass() / d.h
+    total_density = hybrid.coarse_mass() / h
     fig, axes = plt.subplots(n, len(times), figsize=(4.4 * len(times), 3.8 * n),
                              sharey="row", squeeze=False)
     for s, name in enumerate(hybrid.species):
-        c = SPECIES_COLOURS[s % 4]
-        y_max = 1.08 * max(total[s].max(), hybrid.pde[s].max(),
-                           ssa.ssa[s].max() / d.h if ssa is not None else 0.0,
-                           pde.pde[s].max() if pde is not None else 0.0)
+        colours = SPECIES_COLOURS[s % 4]
+        heights = [total_density[s].max(), hybrid.pde[s].max()]
+        if ssa is not None:
+            heights.append(ssa.ssa[s].max() / h)
+        if pde is not None:
+            heights.append(pde.pde[s].max())
+        y_max = 1.08 * max(heights)
         for col, t in enumerate(times):
-            ax, i = axes[s][col], _frame(hybrid, t)
+            ax = axes[s][col]
+            frame = nearest_frame(hybrid, t)
             if ssa is not None:
-                ax.bar(xs, ssa.ssa[s, :, _frame(ssa, t)] / d.h, width=d.h, align="edge",
-                       color=c["ps"], alpha=0.45, edgecolor="none", zorder=2, label="Pure SSA")
-            ax.bar(xs, hybrid.ssa[s, :, i] / d.h, width=d.h, align="edge", color=c["hs"],
-                   alpha=0.65, edgecolor="none", zorder=2, label="Hybrid: SSA regime")
-            ax.bar(xs, total[s, :, i], width=d.h, align="edge", facecolor="none",
-                   edgecolor=OUTLINE, linewidth=1.1, zorder=4, label="Hybrid total")
-            ax.plot(d.x_cells, hybrid.pde[s, :, i], color=c["pde"], ls="--", zorder=3,
-                    label="Hybrid: PDE regime")
+                ax.bar(left_edges, ssa.ssa[s, :, nearest_frame(ssa, t)] / h, width=h,
+                       align="edge", color=colours["ps"], alpha=0.45, edgecolor="none",
+                       zorder=2, label="Pure SSA")
+            ax.bar(left_edges, hybrid.ssa[s, :, frame] / h, width=h, align="edge",
+                   color=colours["hs"], alpha=0.65, edgecolor="none", zorder=2,
+                   label="Hybrid: SSA regime")
+            ax.bar(left_edges, total_density[s, :, frame], width=h, align="edge",
+                   facecolor="none", edgecolor=OUTLINE, linewidth=1.1, zorder=4,
+                   label="Hybrid total")
+            ax.plot(domain.x_cells, hybrid.pde[s, :, frame], color=colours["pde"], ls="--",
+                    zorder=3, label="Hybrid: PDE regime")
             if pde is not None:
-                ax.plot(pde.domain.x_cells, pde.pde[s, :, _frame(pde, t)], color=c["pde"],
-                        zorder=3, label="Pure PDE")
-            threshold_lines(ax, d.h, thresholds_of(meta, name))
-            ax.text(0.03, 0.96, f"$t = {hybrid.time[i]:.3g}$", transform=ax.transAxes, va="top",
-                    fontsize=10.5, bbox=TIME_BOX, zorder=6)
-            style_axis(ax, d.L, y_max or 1.0)
+                ax.plot(pde.domain.x_cells, pde.pde[s, :, nearest_frame(pde, t)],
+                        color=colours["pde"], zorder=3, label="Pure PDE")
+            threshold_lines(ax, h, thresholds_of(meta, name))
+            ax.text(0.03, 0.96, f"$t = {hybrid.time[frame]:.3g}$", transform=ax.transAxes,
+                    va="top", fontsize=10.5, bbox=TIME_BOX, zorder=6)
+            style_axis(ax, domain.L, y_max or 1.0)
             if s == n - 1:
                 ax.set_xlabel("$x$")
             if col == 0:
@@ -129,8 +142,10 @@ def plot_total_mass(runs: Dict[str, Any]):
     first = next(iter(runs.values()))
     fig, axes = plt.subplots(1, first.n_species, figsize=(5 * first.n_species, 3.8), squeeze=False)
     for label, res in runs.items():
+        mass = res.coarse_mass()                        # (n_species, K, T)
         for s, name in enumerate(res.species):
-            axes[0][s].plot(res.time, res.coarse_mass().sum(axis=-2)[s], label=label)
+            total = mass[s].sum(axis=0)                 # summed over the compartments: (T,)
+            axes[0][s].plot(res.time, total, label=label)
             axes[0][s].set_title(name)
             axes[0][s].set_xlabel("$t$")
     axes[0][0].set_ylabel("total mass")

@@ -49,12 +49,12 @@ class SSAEngine:
 
         # the reactions as arrays: kind, rate, the reactant species, and the stoichiometry
         # matrix (net change of each species, one column per reaction)
-        m = len(reactions)
-        kind = np.zeros(m, dtype=np.int64)
-        rate = np.zeros(m)
-        reactant_a = np.full(m, -1, dtype=np.int64)
-        reactant_b = np.full(m, -1, dtype=np.int64)
-        stoichiometry = np.zeros((self.n_species, m), dtype=np.int64)
+        n_reactions = len(reactions)
+        kind = np.zeros(n_reactions, dtype=np.int64)
+        rate = np.zeros(n_reactions)
+        reactant_a = np.full(n_reactions, -1, dtype=np.int64)
+        reactant_b = np.full(n_reactions, -1, dtype=np.int64)
+        stoichiometry = np.zeros((self.n_species, n_reactions), dtype=np.int64)
         for r, rx in enumerate(reactions):
             reactant_species = [index[name] for name in rx.reactants]
             if rx.order == 0:

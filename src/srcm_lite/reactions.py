@@ -64,9 +64,13 @@ class Channel:
 
     @property
     def takes_continuous(self) -> int:
-        """The species whose continuous mass this channel removes, or -1 if none."""
-        taken = sorted(i for where, i, amount in self.change if where == CONTINUOUS and amount < 0)
-        return taken[0] if taken else -1
+        """The species whose continuous mass this channel removes, or -1 if none (if two
+        were, the lower index; no channel removes two)."""
+        taken = -1
+        for where, i, amount in self.change:
+            if where == CONTINUOUS and amount < 0 and (taken < 0 or i < taken):
+                taken = i
+        return taken
 
     def propensity(self, X, Y, k: int, rates: Dict[str, float], h: float) -> float:
         """Propensity in compartment k. X: particles (n_species, K); Y: continuous mass

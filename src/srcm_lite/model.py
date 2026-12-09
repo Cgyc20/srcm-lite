@@ -116,7 +116,7 @@ class SRCMModel:
             total_time: float, dt: float, init_counts: Union[np.ndarray, Dict[str, np.ndarray]],
             init_pde: Union[None, np.ndarray, Dict[str, np.ndarray]] = None,
             repeats: int = 1, output: str = "single", seed: int = 0,
-            parallel: bool = False, n_jobs: int = -1, progress: bool = True, **ignored: Any):
+            parallel: bool = False, n_jobs: int = -1, progress: bool = True):
         """Run the model. Returns (results, meta).
 
         mode    "hybrid" (SRCM), "ssa" (pure SSA, recorded with pde_multiple = 1 and
@@ -127,6 +127,8 @@ class SRCMModel:
                 last time only)
         init_counts  particles per compartment, (K,) per species
         init_pde     PDE density per PDE cell, (K*pde_multiple,) per species (hybrid/pde)
+        parallel     run the repeats in parallel (joblib), n_jobs workers (-1: all cores)
+        progress     show progress bars
         """
         if mode not in ("hybrid", "ssa", "pde"):
             raise ValueError("mode must be 'hybrid', 'ssa' or 'pde'")
@@ -134,85 +136,132 @@ class SRCMModel:
             raise ValueError("output must be 'single', 'mean', 'trajectories' or 'final'")
         if total_time <= 0 or dt <= 0:
             raise ValueError("total_time and dt must be > 0")
+        if output != "single" and repeats < 1:
+            raise ValueError("repeats must be >= 1")
         if self._D is None:
             raise ValueError("call diffusion(...) before run()")
+
         # a pure SSA run is recorded with pde_multiple = 1, as srcm does
-        d = Domain(float(L), int(K), 1 if mode == "ssa" else int(pde_multiple), self.boundary)
-        n = len(self.species)
-        D = np.array([self._D[s] for s in self.species])
-        X0 = self._field(init_counts, (d.K,), int, "init_counts")
-        v0 = (np.zeros((n, d.n_pde)) if init_pde is None or mode == "ssa"
-              else self._field(init_pde, (d.n_pde,), float, "init_pde"))
-        meta = self._metadata(mode, d, output, 1 if output == "single" else int(repeats))
-        meta.update({"total_time": float(total_time), "dt": float(dt), "seed": int(seed),
-                     "srcm_lite": __version__})
+        P = 1 if mode == "ssa" else int(pde_multiple)
+        domain = Domain(float(L), int(K), P, self.boundary)
+        species = list(self.species)
+        n = len(species)
+        D = np.array([self._D[name] for name in species])
+        X0 = self._per_species_array(init_counts, domain.K, int, "init_counts")
+        if init_pde is None or mode == "ssa":
+            v0 = np.zeros((n, domain.n_pde))
+        else:
+            v0 = self._per_species_array(init_pde, domain.n_pde, float, "init_pde")
 
+        if output == "single":
+            meta = self._metadata(mode, domain, output, repeats=1)
+        else:
+            meta = self._metadata(mode, domain, output, repeats=int(repeats))
+        meta["total_time"] = float(total_time)
+        meta["dt"] = float(dt)
+        meta["seed"] = int(seed)
+        meta["srcm_lite"] = __version__
+
+        if mode == "pde":
+            return self._run_pde(domain, D, X0, v0, total_time, dt, progress), meta
+
+        # run_one(seed) runs one realisation and returns (time, X, v, balance);
+        # v and balance are None for the pure SSA
         if mode == "ssa":
-            engine = SSAEngine(d, self.species, D, self._reactions, self._rates)
+            engine = SSAEngine(domain, species, D, self._reactions, self._rates)
 
-            def one(sd, bar=False):
-                time, X = engine.run(X0, total_time, dt, sd, progress=bar)
+            def run_one(run_seed, show_progress=False):
+                time, X = engine.run(X0, total_time, dt, run_seed, progress=show_progress)
                 return time, X, None, None
         else:
             if self._pde_fn is None:
-                raise ValueError("call pde(...) before a hybrid or PDE run")
-            f = reaction_terms(self._pde_fn, n)
-            check_time_step(D, d.dx, dt)
-            if mode == "pde":
-                # the same initial total density, all of it in the PDE
-                v_start = v0 + np.repeat(X0 / d.h, d.P, axis=1)
-                rhs = make_rhs(f, self._rates, D, d.dx, d.boundary)
-                n_steps = int(np.floor(total_time / dt)) + 1
-                v = run_pde(rhs, v_start, n_steps, dt, progress=progress)
-                return PDEResults(np.arange(n_steps) * dt, v, d, list(self.species)), meta
-            engine = self._hybrid_engine(d, D, f, X0, v0, meta)
+                raise ValueError("call pde(...) before a hybrid run")
+            reaction_fn = reaction_terms(self._pde_fn, n)
+            check_time_step(D, domain.dx, dt)
+            engine = self._hybrid_engine(domain, D, reaction_fn, X0, v0, meta)
 
-            def one(sd, bar=False):
-                return engine.run(X0, v0, total_time, dt, sd, progress=bar)
+            def run_one(run_seed, show_progress=False):
+                return engine.run(X0, v0, total_time, dt, run_seed, progress=show_progress)
 
-        species = list(self.species)
         if output == "single":
-            time, X, v, b = one(int(seed), bar=progress)
-            return SimulationResults(time, X, v, d, species, "single", b), meta
+            time, X, v, balance = run_one(int(seed), show_progress=progress)
+            return SimulationResults(time, X, v, domain, species, "single", balance), meta
 
-        if repeats < 1:
-            raise ValueError("repeats must be >= 1")
-        label = {"hybrid": "SRCM (hybrid)", "ssa": "SSA"}[mode]
+        seeds = [int(seed) + r for r in range(repeats)]          # repeat r uses seed + r
+        description = {"hybrid": "SRCM (hybrid)", "ssa": "SSA"}[mode] + f", {repeats} runs"
+        if parallel:
+            description += " in parallel"
         if output == "final":
-            def keep(sd, bar=False):          # keep only the last time of each run
-                return tuple(None if a is None else a[..., -1] for a in one(sd, bar))
+            def run_one_final(run_seed, show_progress=False):
+                """Only the last recorded time of the run, to save memory."""
+                time, X, v, balance = run_one(run_seed, show_progress)
+                return (time[-1], X[:, :, -1], None if v is None else v[:, :, -1], None)
+            runs = _run_many(run_one_final, seeds, parallel, n_jobs, progress, description)
         else:
-            keep = one
-        runs = _run_many(keep, [int(seed) + r for r in range(repeats)], parallel, n_jobs, progress,
-                         f"{label}, {repeats} runs" + (" in parallel" if parallel else ""))
-        time = runs[0][0]
-        if output == "mean":
-            # summed in seed order, so a serial and a parallel run give the same numbers
-            sums = [None if runs[0][i] is None else runs[0][i].astype(float) for i in (1, 2, 3)]
-            for run in runs[1:]:
-                for i in range(3):
-                    if sums[i] is not None:
-                        sums[i] += run[i + 1]
-            X, v, b = [None if s is None else s / repeats for s in sums]
-            return SimulationResults(time, X, v, d, species, "mean", b), meta
-        X, v, b = [None if runs[0][i] is None else np.stack([r[i] for r in runs]) for i in (1, 2, 3)]
-        if output == "final":
-            if v is None:                     # pure SSA: srcm stores a zero PDE
-                v = np.zeros((repeats, n, d.n_pde))
-            return FinalResult(X, v, float(time), d, species), meta
-        return TrajectoryResults(time, X.astype(float), v, d, species, b), meta   # float, as srcm
+            runs = _run_many(run_one, seeds, parallel, n_jobs, progress, description)
 
-    def _metadata(self, mode: str, d: Domain, output: str, repeats: int) -> Dict[str, Any]:
+        time = runs[0][0]
+        X_runs = [run[1] for run in runs]
+        v_runs = [run[2] for run in runs]                        # None for the pure SSA
+        balance_runs = [run[3] for run in runs]                  # None for the pure SSA
+        is_ssa = mode == "ssa"
+
+        if output == "mean":
+            X = _mean(X_runs)
+            v = None if is_ssa else _mean(v_runs)
+            balance = None if is_ssa else _mean(balance_runs)
+            return SimulationResults(time, X, v, domain, species, "mean", balance), meta
+
+        if output == "final":
+            final_X = np.stack(X_runs)                             # (R, n_species, K)
+            if is_ssa:
+                final_v = np.zeros((repeats, n, domain.n_pde))     # srcm stores a zero PDE
+            else:
+                final_v = np.stack(v_runs)                         # (R, n_species, n_pde)
+            return FinalResult(final_X, final_v, float(time), domain, species), meta
+
+        # trajectories: every run kept, with a leading axis over the runs
+        X = np.stack(X_runs).astype(float)                         # float, as srcm stores it
+        v = None if is_ssa else np.stack(v_runs)
+        balance = None if is_ssa else np.stack(balance_runs)
+        return TrajectoryResults(time, X, v, domain, species, balance), meta
+
+    def _run_pde(self, domain: Domain, D, X0, v0, total_time: float, dt: float,
+                 progress: bool) -> PDEResults:
+        """The pure PDE on the hybrid's fine cells, from the same initial total density:
+        the particles of each compartment are spread evenly over its P cells."""
+        if self._pde_fn is None:
+            raise ValueError("call pde(...) before a PDE run")
+        check_time_step(D, domain.dx, dt)
+        v_start = v0.copy()
+        for i in range(len(self.species)):
+            for k in range(domain.K):
+                v_start[i, domain.cells(k)] += X0[i, k] / domain.h
+        reaction_fn = reaction_terms(self._pde_fn, len(self.species))
+        rhs = make_rhs(reaction_fn, self._rates, D, domain.dx, domain.boundary)
+        n_steps = int(np.floor(total_time / dt)) + 1
+        v = run_pde(rhs, v_start, n_steps, dt, progress=progress)
+        return PDEResults(np.arange(n_steps) * dt, v, domain, list(self.species))
+
+    def _metadata(self, mode: str, domain: Domain, output: str, repeats: int) -> Dict[str, Any]:
         """The run metadata, with srcm 1.7.1's keys (the hybrid adds "cleanup")."""
+        reactions = []
+        for reaction, label in zip(self._reactions, self._labels):
+            reactions.append({"reactants": dict(reaction.reactants),
+                              "products": dict(reaction.products),
+                              "rate_name": reaction.rate, "label": label})
         meta: Dict[str, Any] = {
-            "model": "SRCMModel", "mode": mode, "species": list(self.species),
-            "boundary": self.boundary, "diffusion_rates": dict(self._D),
-            "reaction_rates": dict(self._rates), "removal": "balanced",
-            "output": output, "repeats": repeats,
-            "reactions": [{"reactants": dict(r.reactants), "products": dict(r.products),
-                           "rate_name": r.rate, "label": lab}
-                          for r, lab in zip(self._reactions, self._labels)],
-            "domain": d.to_metadata(),
+            "model": "SRCMModel",
+            "mode": mode,
+            "species": list(self.species),
+            "boundary": self.boundary,
+            "diffusion_rates": dict(self._D),
+            "reaction_rates": dict(self._rates),
+            "removal": "balanced",                 # srcm's name for the conversion balance
+            "output": output,
+            "repeats": repeats,
+            "reactions": reactions,
+            "domain": domain.to_metadata(),
         }
         if self._threshold is not None:
             meta["conversion_threshold"] = self._threshold
@@ -221,98 +270,133 @@ class SRCMModel:
         return meta
 
     # ------------------------------------------------------------------
-    def _hybrid_engine(self, d: Domain, D, f, X0, v0, meta) -> HybridEngine:
+    def _hybrid_engine(self, domain: Domain, D, reaction_fn, X0, v0, meta) -> HybridEngine:
+        """Check the hybrid's settings, apply the Jacobian rule (recording it in meta) and
+        build the engine."""
         if self._threshold is None:
             raise ValueError("call conversion(...) before a hybrid run")
-        theta_cd, theta_dc = self._thresholds()
-        gamma = self._per_species(self._gamma, "rate")
-        if np.any(theta_dc < theta_cd):
-            raise ValueError("need Theta_cd <= Theta_dc for every species")
-        index = {s: i for i, s in enumerate(self.species)}
-        channels = [ch for rx in self._reactions for ch in channels_for(rx, index)]
-        missing = sorted({ch.rate for ch in channels} - set(self._rates))
+        theta_cd, theta_dc = threshold_pairs(self._threshold, self.species)
+        gamma = self._per_species_values(self._gamma, "rate")
+        for i, name in enumerate(self.species):
+            if theta_dc[i] < theta_cd[i]:
+                raise ValueError(f"need Theta_cd <= Theta_dc, but {name} has "
+                                 f"[{theta_cd[i]:g}, {theta_dc[i]:g}]")
+        index = {name: i for i, name in enumerate(self.species)}
+        channels = []
+        for reaction in self._reactions:
+            channels.extend(channels_for(reaction, index))
+        missing = sorted({channel.rate for channel in channels if channel.rate not in self._rates})
         if missing:
             raise ValueError(f"no value given in rates(...) for {missing}")
 
-        # Jacobian rule, from the initial total density in each compartment
+        # The Jacobian rule, from the initial total density in each compartment. Recorded
+        # under srcm's keys: "species" are the marked species, "lambda_max" is Lambda.
         marked: List[str] = []
         if self._cleanup:
-            start = (X0.astype(float) + d.compartment_mass(v0)) / d.h
-            marked, info = growing_species(f, dict(self._rates), self.species, start)
-            Lam = info["Lambda"]
-            # recorded under srcm's keys: species = the marked species, lambda_max = Lambda
+            start_density = (X0.astype(float) + domain.compartment_mass(v0)) / domain.h
+            marked, info = growing_species(reaction_fn, dict(self._rates), self.species,
+                                           start_density)
+            Lambda = info["Lambda"]
             cleanup = {"mode": "jacobian", "engine_mode": "always" if marked else "off",
-                       "species": marked, "lambda_max": Lam, "switch": False,
+                       "species": marked, "lambda_max": Lambda, "switch": False,
                        "gamma": None, "Da": None, "treatment": None}
             if marked:
-                g = min(float(gamma[self.species.index(s)]) for s in marked)
-                cleanup.update(gamma=g, Da=Lam / g if g > 0 else float("inf"), treatment="convert")
+                # srcm also records the slowest conversion among the marked species and
+                # the Damkohler number Da = Lambda / gamma (informational here)
+                slowest_gamma = min(float(gamma[index[name]]) for name in marked)
+                cleanup["gamma"] = slowest_gamma
+                cleanup["Da"] = Lambda / slowest_gamma if slowest_gamma > 0 else float("inf")
+                cleanup["treatment"] = "convert"
         else:
             cleanup = {"mode": "off", "engine_mode": "off", "species": [], "lambda_max": None}
-        meta["cleanup"] = {**cleanup, "resolve": "nopush", "rate": None}
-        return HybridEngine(d, self.species, D, channels, dict(self._rates), f, theta_cd, theta_dc,
-                            gamma, np.array([s in marked for s in self.species]))
+        cleanup["resolve"] = "nopush"              # srcm's name for the first-moment split
+        cleanup["rate"] = None
+        meta["cleanup"] = cleanup
 
-    def _thresholds(self):
-        return threshold_pairs(self._threshold, self.species)
+        is_marked = np.array([name in marked for name in self.species])
+        return HybridEngine(domain, self.species, D, channels, dict(self._rates), reaction_fn,
+                            theta_cd, theta_dc, gamma, is_marked)
 
-    def _per_species(self, x: Any, name: str) -> np.ndarray:
-        if isinstance(x, dict):
-            return np.array([float(x[s]) for s in self.species])
-        if isinstance(x, (list, tuple, np.ndarray)):
-            if len(x) != len(self.species):
+    def _per_species_values(self, value: Any, name: str) -> np.ndarray:
+        """One number per species, from one number for all, a list, or a dict by species."""
+        if isinstance(value, dict):
+            return np.array([float(value[species]) for species in self.species])
+        if isinstance(value, (list, tuple, np.ndarray)):
+            if len(value) != len(self.species):
                 raise ValueError(f"{name} must have one value per species")
-            return np.array([float(v) for v in x])
-        return np.full(len(self.species), float(x))
+            return np.array([float(x) for x in value])
+        return np.full(len(self.species), float(value))
 
-    def _field(self, values, shape, dtype, name) -> np.ndarray:
-        n = len(self.species)
+    def _per_species_array(self, values, length: int, dtype, name: str) -> np.ndarray:
+        """An (n_species, length) array from an array or a dict {species: array}."""
         if isinstance(values, dict):
             if set(values) != set(self.species):
                 raise ValueError(f"{name} needs exactly the species {self.species}")
-            values = [values[s] for s in self.species]
-        arr = np.asarray(values, dtype=dtype)
-        if arr.shape != (n,) + shape:
-            raise ValueError(f"{name} must have shape {shape} per species, got {arr.shape}")
-        return arr
+            values = [values[species] for species in self.species]
+        array = np.asarray(values, dtype=dtype)
+        if array.shape != (len(self.species), length):
+            raise ValueError(f"{name} must have shape ({length},) per species, got {array.shape}")
+        return array
 
 
-def threshold_pairs(thr: Any, species: List[str]):
-    """(Theta_cd, Theta_dc) arrays, one entry per species, from a threshold as given to
-    conversion(threshold=...) (also stored as meta["conversion_threshold"])."""
+def threshold_pairs(threshold: Any, species: List[str]):
+    """The thresholds (Theta_cd, Theta_dc) as two arrays, one entry per species, from any
+    form conversion(threshold=...) accepts (also stored as meta["conversion_threshold"]):
+
+        {"U": [25, 35], "V": 10}   per species: a pair, or one number for both
+        10                         one number, for both thresholds of every species
+        [25, 35]                   a list of two numbers: one pair for every species
+        [10, [5, 8], 30]           any other list: one entry (number or pair) per species"""
+    def as_pair(value):
+        if isinstance(value, (list, tuple, np.ndarray)):
+            if len(value) != 2:
+                raise ValueError("each threshold pair must be [Theta_cd, Theta_dc]")
+            return float(value[0]), float(value[1])
+        return float(value), float(value)
+
     n = len(species)
-    if isinstance(thr, dict):
-        if set(thr) != set(species):
+    if isinstance(threshold, dict):
+        if set(threshold) != set(species):
             raise ValueError(f"give a threshold for every species: {species}")
-        pairs = [thr[s] if isinstance(thr[s], (list, tuple, np.ndarray)) else (thr[s], thr[s])
-                 for s in species]
-    elif isinstance(thr, (list, tuple)) and len(thr) == 2 and all(
-            isinstance(t, (int, float)) for t in thr):
-        pairs = [thr] * n              # one [Theta_cd, Theta_dc] pair for every species
-    elif isinstance(thr, (list, tuple)) and len(thr) == n:
-        pairs = [(t, t) for t in thr]  # one threshold per species
-    elif isinstance(thr, (int, float)):
-        pairs = [(thr, thr)] * n
+        pairs = [as_pair(threshold[name]) for name in species]
+    elif isinstance(threshold, (int, float)):
+        pairs = [as_pair(threshold)] * n
+    elif (isinstance(threshold, (list, tuple)) and len(threshold) == 2
+          and isinstance(threshold[0], (int, float)) and isinstance(threshold[1], (int, float))):
+        pairs = [as_pair(threshold)] * n
+    elif isinstance(threshold, (list, tuple)) and len(threshold) == n:
+        pairs = [as_pair(value) for value in threshold]
     else:
-        raise ValueError("threshold must be a number, a [Theta_cd, Theta_dc] pair, or a dict per species")
-    if any(len(p) != 2 for p in pairs):
-        raise ValueError("each threshold pair must be [Theta_cd, Theta_dc]")
-    return (np.array([float(p[0]) for p in pairs]), np.array([float(p[1]) for p in pairs]))
+        raise ValueError("threshold must be a number, a [Theta_cd, Theta_dc] pair, "
+                         "or a dict per species")
+    theta_cd = np.array([pair[0] for pair in pairs])
+    theta_dc = np.array([pair[1] for pair in pairs])
+    return theta_cd, theta_dc
 
 
-def _run_many(one, seeds, parallel: bool, n_jobs: int, progress: bool, desc: str):
-    """Run one(seed) for every seed, in order, with a progress bar over the runs."""
-    bar = tqdm(total=len(seeds), desc=desc, unit="run", disable=not progress)
+def _mean(arrays: List[np.ndarray]) -> np.ndarray:
+    """The mean of the runs' arrays, summed in seed order (so a serial and a parallel
+    ensemble give exactly the same numbers)."""
+    total = arrays[0].astype(float)
+    for array in arrays[1:]:
+        total += array
+    return total / len(arrays)
+
+
+def _run_many(run_one, seeds: List[int], parallel: bool, n_jobs: int, progress: bool,
+              description: str) -> list:
+    """run_one(seed) for every seed, results in seed order, with a progress bar over the runs."""
+    bar = tqdm(total=len(seeds), desc=description, unit="run", disable=not progress)
+    results = []
     if parallel:
         from joblib import Parallel, delayed
-        out = []
-        for res in Parallel(n_jobs=n_jobs, return_as="generator")(delayed(one)(s) for s in seeds):
-            out.append(res)
+        jobs = [delayed(run_one)(seed) for seed in seeds]
+        for result in Parallel(n_jobs=n_jobs, return_as="generator")(jobs):
+            results.append(result)
             bar.update()
     else:
-        out = []
-        for s in seeds:
-            out.append(one(s))
+        for seed in seeds:
+            results.append(run_one(seed))
             bar.update()
     bar.close()
-    return out
+    return results

@@ -92,23 +92,26 @@ class HybridEngine:
     @staticmethod
     def _channel_table(channels: List[Channel], rates: Dict[str, float]) -> kernels.ChannelTable:
         """The channels as arrays, one row per channel (see kernels.ChannelTable)."""
-        m = len(channels)
-        width = max([len(ch.change) for ch in channels] + [1])   # most changes in one channel
-        regime = np.zeros((m, width), dtype=np.int64)
-        species = np.zeros((m, width), dtype=np.int64)
-        amount = np.zeros((m, width), dtype=np.int64)
-        for r, ch in enumerate(channels):
-            for e, (where, i, how_many) in enumerate(ch.change):
-                regime[r, e] = 0 if where == PARTICLE else 1
-                species[r, e] = i
-                amount[r, e] = how_many
+        n_channels = len(channels)
+        width = 1                                    # the most changes made by one channel
+        for channel in channels:
+            width = max(width, len(channel.change))
+        regime = np.zeros((n_channels, width), dtype=np.int64)
+        species = np.zeros((n_channels, width), dtype=np.int64)
+        amount = np.zeros((n_channels, width), dtype=np.int64)
+        for r, channel in enumerate(channels):
+            for entry, (where, i, how_many) in enumerate(channel.change):
+                regime[r, entry] = 0 if where == PARTICLE else 1
+                species[r, entry] = i
+                amount[r, entry] = how_many
         return kernels.ChannelTable(
-            kind=np.array([_CHANNEL_KINDS[ch.kind] for ch in channels], dtype=np.int64),
-            rate=np.array([float(rates[ch.rate]) for ch in channels], dtype=float),
-            reactant_a=np.array([ch.a for ch in channels], dtype=np.int64),
-            reactant_b=np.array([ch.b for ch in channels], dtype=np.int64),
-            takes_continuous=np.array([ch.takes_continuous for ch in channels], dtype=np.int64),
-            n_changes=np.array([len(ch.change) for ch in channels], dtype=np.int64),
+            kind=np.array([_CHANNEL_KINDS[channel.kind] for channel in channels], dtype=np.int64),
+            rate=np.array([float(rates[channel.rate]) for channel in channels], dtype=float),
+            reactant_a=np.array([channel.a for channel in channels], dtype=np.int64),
+            reactant_b=np.array([channel.b for channel in channels], dtype=np.int64),
+            takes_continuous=np.array([channel.takes_continuous for channel in channels],
+                                      dtype=np.int64),
+            n_changes=np.array([len(channel.change) for channel in channels], dtype=np.int64),
             change_regime=regime, change_species=species, change_amount=amount)
 
     # ------------------------------------------------------------------
@@ -185,11 +188,12 @@ class HybridEngine:
         if not self.marked.any():
             return
         Y = self.domain.compartment_mass(v)
-        N = X.astype(float, copy=False) + Y
-        eligible = self.marked[:, None] & (N < self.theta_cd[:, None]) & (Y > 0.0) & (Y < 1.0)
         for i in range(self.n_species):
+            if not self.marked[i]:
+                continue
             for k in range(self.domain.K):
-                if eligible[i, k]:
+                N = float(X[i, k]) + Y[i, k]
+                if 0.0 < Y[i, k] < 1.0 and N < self.theta_cd[i]:
                     self._convert_csm(X, v, i, k, Y, random)
 
     def _convert_csm(self, X, v, i: int, k: int, Y, random: kernels.Uniforms) -> None:
@@ -217,9 +221,11 @@ class HybridEngine:
             return
 
         # centroid of the profile, in units of h from the left edge of compartment k
-        # (so the compartment centre x_k is at 1/2)
+        # (so the compartment centre x_k is at 1/2): eta = sum_j m_j c_j / Y_k, with m_j the
+        # mass in cell j and c_j its centre. (np.dot, not a loop: srcm 1.7.1 sums it this
+        # way, and the last digit decides which side the profile leans to.)
         cell_centres = (np.arange(P) + 0.5) / P
-        eta = float(mass_per_cell @ cell_centres) / Y_k
+        eta = float(np.dot(mass_per_cell, cell_centres)) / Y_k
         neighbour = -1
         if eta < 0.5 and k > 0 and Y[i, k - 1] >= 1.0:
             neighbour, offset = k - 1, 0.5 - eta          # offset = |eta_k - x_k| / h

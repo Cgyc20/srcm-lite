@@ -28,67 +28,87 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-_REL_STEP = 1e-4  # relative finite-difference step
-_REL_TOL = 1e-8   # Lambda counts as growth only above this (relative to |J|)
+_REL_STEP = 1e-4       # finite-difference step, relative to the largest concentration
+_REL_TOL = 1e-8        # Lambda counts as growth only above this (relative to the size of J)
+_EIGVEC_TOL = 1e-9     # a species is in an eigenvector if its weight is above this (relative)
 
 
-def restricted_jacobian(f: Callable, rates: Dict[str, float], u0: np.ndarray, Z: Sequence[int]) -> np.ndarray:
-    """J(u0) = d f_Z / d u_Z at u0, for the absent species Z (u0[Z] = 0): one-sided differences
-    (concentrations cannot go negative) with Richardson extrapolation."""
+def restricted_jacobian(f: Callable, rates: Dict[str, float], u0: np.ndarray,
+                        Z: Sequence[int]) -> np.ndarray:
+    """J(u0) = d f_Z / d u_Z at u0, for the absent species Z (u0[Z] = 0).
+
+    One-sided differences (a concentration cannot go below zero), improved by Richardson
+    extrapolation: the difference quotient D(eps) = J + c eps + O(eps^2), so
+    2 D(eps/2) - D(eps) = J + O(eps^2)."""
     step = _REL_STEP * max(1.0, float(np.max(np.abs(u0))))
     nz = len(Z)
 
-    def one_sided(eps: float) -> np.ndarray:
-        # column 0 is u0; column 1 + j perturbs species Z[j]
-        C = np.repeat(u0[:, None], nz + 1, axis=1)
-        for j, z in enumerate(Z):
-            C[z, 1 + j] += eps
-        F = np.asarray(f(C, rates), dtype=float)
-        return (F[np.ix_(Z, range(1, nz + 1))] - F[Z, 0][:, None]) / eps
+    def difference_quotient(eps: float) -> np.ndarray:
+        # f is evaluated once on a batch of states, one per column: column 0 is u0 itself,
+        # column 1 + b is u0 with species Z[b] raised by eps.
+        states = np.zeros((len(u0), nz + 1))
+        for column in range(nz + 1):
+            states[:, column] = u0
+        for b in range(nz):
+            states[Z[b], 1 + b] += eps
+        F = np.asarray(f(states, rates), dtype=float)
+        # entry (a, b): how f of species Z[a] changes when species Z[b] is raised
+        quotient = np.zeros((nz, nz))
+        for a in range(nz):
+            for b in range(nz):
+                quotient[a, b] = (F[Z[a], 1 + b] - F[Z[a], 0]) / eps
+        return quotient
 
-    # D(eps) = J + c eps + O(eps^2), so 2 D(eps/2) - D(eps) = J + O(eps^2)
-    return 2.0 * one_sided(step / 2.0) - one_sided(step)
+    return 2.0 * difference_quotient(step / 2.0) - difference_quotient(step)
 
 
-def growing_species(
-    f: Callable, rates: Dict[str, float], species: Sequence[str], states: np.ndarray
-) -> Tuple[List[str], Dict[str, Any]]:
-    """The marked species, given initial states of shape (n_species, n_states).
-    Returns (species in declaration order, {"Lambda": the largest Lambda over the candidates})."""
+def growing_species(f: Callable, rates: Dict[str, float], species: Sequence[str],
+                    states: np.ndarray) -> Tuple[List[str], Dict[str, Any]]:
+    """The marked species, given the initial states, shape (n_species, n_states): one
+    column per compartment. Returns (the marked species in declaration order,
+    {"Lambda": the largest Lambda over all candidate backgrounds})."""
     n = len(species)
-    marked: set = set()
-    lam_best: Optional[float] = None
-    for u0 in _with_species_removed(np.unique(np.asarray(states, dtype=float), axis=1)):
-        Z = [i for i in range(n) if u0[i] == 0.0]
+    marked = set()
+    largest_Lambda: Optional[float] = None
+    for u0 in candidate_backgrounds(np.asarray(states, dtype=float)):
+        Z = [i for i in range(n) if u0[i] == 0.0]          # the absent species
         J = restricted_jacobian(f, rates, u0, Z)
-        eigvals, eigvecs = np.linalg.eig(J)
-        lam = float(eigvals.real.max())
-        tol = _REL_TOL * max(1.0, float(np.max(np.abs(J))))
-        if lam > tol:
-            # every eigenvector of every growing eigenvalue counts
-            in_growing = np.zeros(len(Z), dtype=bool)
-            for col in np.flatnonzero(eigvals.real > tol):
-                w = np.abs(eigvecs[:, col])
-                in_growing |= w > 1e-9 * w.max()
-            marked.update(species[Z[j]] for j in range(len(Z)) if in_growing[j])
-        lam_best = lam if lam_best is None else max(lam_best, lam)
-    return [sp for sp in species if sp in marked], {"Lambda": lam_best}
+        eigenvalues, eigenvectors = np.linalg.eig(J)
+        Lambda = float(np.max(eigenvalues.real))
+        tolerance = _REL_TOL * max(1.0, float(np.max(np.abs(J))))
+        if Lambda > tolerance:
+            # Every eigenvector of every growing eigenvalue counts, so a repeated eigenvalue
+            # marks its whole eigenspace (two identical species are both marked).
+            for col in range(len(eigenvalues)):
+                if eigenvalues[col].real <= tolerance:
+                    continue
+                weights = np.abs(eigenvectors[:, col])
+                for a in range(len(Z)):
+                    if weights[a] > _EIGVEC_TOL * np.max(weights):
+                        marked.add(species[Z[a]])
+        if largest_Lambda is None or Lambda > largest_Lambda:
+            largest_Lambda = Lambda
+    return [name for name in species if name in marked], {"Lambda": largest_Lambda}
 
 
-def _with_species_removed(start_states: np.ndarray) -> List[np.ndarray]:
-    """The candidate backgrounds: every distinct state made from an initial state by making a
-    nonempty set of species absent."""
-    n = start_states.shape[0]
-    seen, out = set(), []
-    for u in start_states.T:
+def candidate_backgrounds(start_states: np.ndarray) -> List[np.ndarray]:
+    """The candidate backgrounds (the set E): every distinct state made from an initial
+    state (a column of start_states) by setting a nonempty set Z of species to zero.
+
+    combinations(range(n), size) lists every set of `size` species: for n = 3 and size 2,
+    (0, 1), (0, 2), (1, 2). Running size from 1 to n covers every nonempty set."""
+    n, n_states = start_states.shape
+    seen = set()
+    backgrounds = []
+    for column in range(n_states):
+        u = start_states[:, column]
         for size in range(1, n + 1):
             for Z in combinations(range(n), size):
-                # Combinations from itertools - Basically makes all possibly combinations of subsets of with total max value (n-1) and of size, size
-                # So for example, n = 4, size = 2 then Z would be (0,1),(0,2),(0,3),(1,2), (1,3),(2,3), so n choose size. 
-                w = u.copy() # Copy the initial condition start state.
-                w[list(Z)] = 0.0 #Set the combinations to be zero.\
-                key = tuple(w.tolist()) 
+                background = u.copy()
+                for i in Z:
+                    background[i] = 0.0
+                key = tuple(background.tolist())     # compartments often share a state
                 if key not in seen:
                     seen.add(key)
-                    out.append(w)
-    return out
+                    backgrounds.append(background)
+    return backgrounds

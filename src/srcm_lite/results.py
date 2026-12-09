@@ -33,26 +33,37 @@ from .domain import Domain
 
 
 def coarsen_pde(pde: np.ndarray, K: int, P: int, dx: float) -> np.ndarray:
-    """Continuous mass per compartment from a density on the fine cells:
-    (..., K*P, T) -> (..., K, T), summing the P cells of each compartment times dx."""
+    """Continuous mass per compartment from a density on the fine cells: for compartment k,
+    Y_k = (v_{kP} + v_{kP+1} + ... + v_{kP+P-1}) dx, at every time.
+
+    pde has shape (n_species, K*P, T), or (R, n_species, K*P, T) for an ensemble; the result
+    has the same shape with K in place of K*P. (In pde[..., j, :], the "..." stands for
+    whichever leading axes there are.)"""
     pde = np.asarray(pde, dtype=float)
-    lead, T = pde.shape[:-2], pde.shape[-1]
-    return pde.reshape(lead + (K, P, T)).sum(axis=-2) * dx
+    shape = list(pde.shape)
+    shape[-2] = K
+    Y = np.zeros(shape)
+    for k in range(K):
+        total = pde[..., k * P, :].copy()
+        for c in range(1, P):                  # the cells of compartment k, in order
+            total += pde[..., k * P + c, :]
+        Y[..., k, :] = total * dx
+    return Y
 
 
-class _CoarseMass:
-    """coarse_mass(): particles + continuous mass per compartment, shaped like ssa."""
-
-    def coarse_mass(self) -> np.ndarray:
-        d = self.domain
-        X = 0.0 if getattr(self, "ssa", None) is None else np.asarray(self.ssa, dtype=float)
-        if self.pde is None:
-            return X
-        return X + coarsen_pde(self.pde, d.K, d.P, d.dx)
+def combined_mass(ssa: Optional[np.ndarray], pde: Optional[np.ndarray], domain: Domain) -> np.ndarray:
+    """N_k = X_k + Y_k, particles plus continuous mass per compartment (the shape of ssa).
+    Either part may be None: a pure SSA run has no pde, a pure PDE run no ssa."""
+    if pde is None:
+        return np.asarray(ssa, dtype=float)
+    Y = coarsen_pde(pde, domain.K, domain.P, domain.dx)
+    if ssa is None:
+        return Y
+    return np.asarray(ssa, dtype=float) + Y
 
 
 @dataclass(frozen=True)
-class SimulationResults(_CoarseMass):
+class SimulationResults:
     time: np.ndarray
     ssa: np.ndarray
     pde: Optional[np.ndarray]
@@ -83,9 +94,13 @@ class SimulationResults(_CoarseMass):
     def n_steps(self) -> int:
         return int(self.time.shape[0])
 
+    def coarse_mass(self) -> np.ndarray:
+        """Particles + continuous mass per compartment, (n_species, K, T)."""
+        return combined_mass(self.ssa, self.pde, self.domain)
+
 
 @dataclass(frozen=True)
-class TrajectoryResults(_CoarseMass):
+class TrajectoryResults:
     time: np.ndarray
     ssa: np.ndarray
     pde: Optional[np.ndarray]
@@ -117,9 +132,13 @@ class TrajectoryResults(_CoarseMass):
     def n_steps(self) -> int:
         return int(self.time.shape[0])
 
+    def coarse_mass(self) -> np.ndarray:
+        """Particles + continuous mass per compartment, (R, n_species, K, T)."""
+        return combined_mass(self.ssa, self.pde, self.domain)
+
 
 @dataclass(frozen=True)
-class PDEResults(_CoarseMass):
+class PDEResults:
     time: np.ndarray
     pde: np.ndarray
     domain: Domain
@@ -144,6 +163,10 @@ class PDEResults(_CoarseMass):
     @property
     def x(self) -> np.ndarray:
         return self.domain.pde_x
+
+    def coarse_mass(self) -> np.ndarray:
+        """Mass per compartment of its domain (K cells of P), (n_species, K, T)."""
+        return combined_mass(None, self.pde, self.domain)
 
 
 @dataclass(frozen=True)
@@ -190,42 +213,60 @@ class ResultsIO:
     @staticmethod
     def save(results: AnyResult, path: Union[str, Path], meta: Optional[dict] = None,
              verbose: bool = True) -> Path:
+        """Write results (and the run's meta) to path, in srcm's layout."""
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         meta = dict(meta or {})
-        d = results.domain
+        domain = results.domain
+
+        # the arrays, and the result_kind that tells a reader which container they make
+        arrays: Dict[str, np.ndarray] = {}
         if isinstance(results, FinalResult):
             kind = "final_only"
             meta.setdefault("mode", "hybrid")
-            arrays = {"final_ssa": results.final_ssa, "final_pde": results.final_pde,
-                      "t_final": np.array(float(results.t_final))}
+            arrays["final_ssa"] = results.final_ssa
+            arrays["final_pde"] = results.final_pde
+            arrays["t_final"] = np.array(float(results.t_final))
         elif isinstance(results, PDEResults):
             kind = "pde"
             meta.setdefault("mode", "pde")
-            arrays = {"time": results.time, "pde": results.pde}
+            arrays["time"] = results.time
+            arrays["pde"] = results.pde
         else:
-            kind = "timeseries" if isinstance(results, SimulationResults) else "trajectories"
-            meta.setdefault("mode", "ssa" if results.pde is None else "hybrid")
             if isinstance(results, SimulationResults):
-                meta.setdefault("results_kind", results.kind)
-            # srcm stores a pure SSA run with a zero PDE array
-            pde = (results.pde if results.pde is not None
-                   else np.zeros(results.ssa.shape[:-2] + (d.n_pde, results.ssa.shape[-1])))
-            arrays = {"time": results.time, "ssa": results.ssa, "pde": pde}
+                kind = "timeseries"
+                meta.setdefault("results_kind", results.kind)     # "single" or "mean"
+            else:
+                kind = "trajectories"
+            meta.setdefault("mode", "ssa" if results.pde is None else "hybrid")
+            arrays["time"] = results.time
+            arrays["ssa"] = results.ssa
+            if results.pde is not None:
+                arrays["pde"] = results.pde
+            else:
+                # srcm stores a pure SSA run with a zero PDE on its K cells
+                pde_shape = list(results.ssa.shape)
+                pde_shape[-2] = domain.n_pde
+                arrays["pde"] = np.zeros(pde_shape)
             if results.balance is not None:
                 arrays["balance"] = results.balance
+
         meta.setdefault("species", list(results.species))
-        meta.setdefault("domain", d.to_metadata())
+        meta.setdefault("domain", domain.to_metadata())
         meta.setdefault("result_kind", kind)
-        np.savez_compressed(
-            path,
-            format_version=np.array(1),
-            result_kind=np.array(kind),
-            species=np.array(list(results.species)),
-            **{k: np.asarray(v) for k, v in arrays.items()},
-            domain_length=float(d.L), n_ssa=int(d.K), pde_multiple=int(d.P), boundary=str(d.boundary),
-            meta_json=json.dumps(_json_safe(meta)),
-        )
+
+        contents = {
+            "format_version": np.array(1),
+            "result_kind": np.array(kind),
+            "species": np.array(list(results.species)),
+        }
+        contents.update(arrays)
+        contents["domain_length"] = np.array(float(domain.L))
+        contents["n_ssa"] = np.array(int(domain.K))
+        contents["pde_multiple"] = np.array(int(domain.P))
+        contents["boundary"] = np.array(str(domain.boundary))
+        contents["meta_json"] = np.array(json.dumps(_json_safe(meta)))
+        np.savez_compressed(path, **contents)
         if verbose:
             print(f"Saved results to {path}")
         return path
@@ -235,34 +276,48 @@ class ResultsIO:
         """Returns (results, meta). Reads files written by srcm-lite or by srcm."""
         # srcm writes species as an object array, which needs allow_pickle to read
         with np.load(path, allow_pickle=True) as data:
-            meta = json.loads(str(data["meta_json"])) if "meta_json" in data.files else {}
-            kind = str(data["result_kind"]) if "result_kind" in data.files else "timeseries"
-            domain = Domain(float(data["domain_length"]), int(data["n_ssa"]), int(data["pde_multiple"]),
-                            str(data["boundary"]))
-            species = [str(s) for s in data["species"].tolist()]
-            get = lambda k: np.asarray(data[k]) if k in data.files else None  # noqa: E731
+            if "meta_json" in data.files:
+                meta = json.loads(str(data["meta_json"]))
+            else:
+                meta = {}
+            if "result_kind" in data.files:
+                kind = str(data["result_kind"])
+            else:
+                kind = "timeseries"
+            domain = Domain(float(data["domain_length"]), int(data["n_ssa"]),
+                            int(data["pde_multiple"]), str(data["boundary"]))
+            species = [str(name) for name in data["species"].tolist()]
+
+            def optional(key):
+                """The array saved under key, or None if there is none."""
+                return np.asarray(data[key]) if key in data.files else None
+
             if kind == "final_only":
-                res = FinalResult(get("final_ssa"), get("final_pde"), float(data["t_final"]),
-                                  domain, species)
+                results = FinalResult(optional("final_ssa"), optional("final_pde"),
+                                      float(data["t_final"]), domain, species)
             elif kind == "pde":
                 meta.setdefault("result_kind", "pde")
-                res = PDEResults(get("time"), get("pde"), domain, species)
+                results = PDEResults(optional("time"), optional("pde"), domain, species)
             elif kind == "trajectories":
-                res = TrajectoryResults(get("time"), get("ssa"), get("pde"), domain, species,
-                                        get("balance"))
+                results = TrajectoryResults(optional("time"), optional("ssa"), optional("pde"),
+                                            domain, species, optional("balance"))
             elif kind == "timeseries":
-                res = SimulationResults(get("time"), get("ssa"), get("pde"), domain, species,
-                                        str(meta.get("results_kind", "single")), get("balance"))
+                results = SimulationResults(optional("time"), optional("ssa"), optional("pde"),
+                                            domain, species, str(meta.get("results_kind", "single")),
+                                            optional("balance"))
             else:
                 raise ValueError(f"unknown result_kind {kind!r} in {path}")
+
         # srcm's loader adds this summary of the conversion settings
-        old = meta.get("conversion") if isinstance(meta.get("conversion"), dict) else {}
-        meta["conversion"] = {"DC_threshold": old.get("DC_threshold"),
-                              "CD_threshold": old.get("CD_threshold"),
-                              "rate": old.get("rate")}
+        previous = meta.get("conversion")
+        if not isinstance(previous, dict):
+            previous = {}
+        meta["conversion"] = {"DC_threshold": previous.get("DC_threshold"),
+                              "CD_threshold": previous.get("CD_threshold"),
+                              "rate": previous.get("rate")}
         if meta["conversion"]["rate"] is None:
             meta["conversion"]["rate"] = meta.get("conversion_rate")
-        return res, meta
+        return results, meta
 
 
 def _json_safe(x: Any) -> Any:

@@ -27,15 +27,21 @@ from .results import PDEResults
 
 
 def laplacian(C: np.ndarray, boundary: str) -> np.ndarray:
-    """Three-point Laplacian (without D/dx^2) of each row of C, shape (n_species, n).
+    """Three-point Laplacian (without D/dx^2) of each row of C, shape (n_species, n):
+    for every cell j,  lap_j = C_{j-1} - 2 C_j + C_{j+1}.
 
-    Zero-flux: the end cells only exchange with their one neighbour.
-    Periodic: the ends wrap around.
-    """
+    Zero-flux: the end cells only exchange with their one neighbour,
+        lap_0 = C_1 - C_0,   lap_{n-1} = C_{n-2} - C_{n-1}.
+    Periodic: the ends wrap around (cell 0's left neighbour is cell n-1).
+
+    Written with array slices rather than a loop over j, because it is evaluated four
+    times per time step on every cell."""
     if boundary == "periodic":
-        return np.roll(C, 1, axis=1) - 2.0 * C + np.roll(C, -1, axis=1)
+        left = np.roll(C, 1, axis=1)       # left[:, j] = C[:, j-1], wrapping around
+        right = np.roll(C, -1, axis=1)     # right[:, j] = C[:, j+1], wrapping around
+        return left - 2.0 * C + right
     lap = -2.0 * C.copy()
-    lap[:, 1:-1] += C[:, :-2] + C[:, 2:]
+    lap[:, 1:-1] += C[:, :-2] + C[:, 2:]   # interior cells: C_{j-1} + C_{j+1}
     lap[:, 0] = -C[:, 0] + C[:, 1]
     lap[:, -1] = C[:, -2] - C[:, -1]
     return lap
@@ -55,7 +61,8 @@ def reaction_terms(user_fn: Callable, n_species: int) -> Callable[[np.ndarray, A
     into f(C, rates) -> array of shape C.shape. (PDEModel passes x in place of rates.)"""
 
     def f(C: np.ndarray, rates: Any) -> np.ndarray:
-        out = user_fn(*[C[i] for i in range(n_species)], rates)
+        fields = [C[i] for i in range(n_species)]         # U, V, ...: one row per species
+        out = user_fn(*fields, rates)
         if isinstance(out, np.ndarray):
             arr = out.astype(float, copy=False)
         else:
@@ -71,11 +78,17 @@ def reaction_terms(user_fn: Callable, n_species: int) -> Callable[[np.ndarray, A
 
 
 def make_rhs(f, rates, D: np.ndarray, dx: float, boundary: str):
-    """The full right-hand side du/dt = D/dx^2 * Laplacian(u) + f(u)."""
-    D_over_dx2 = np.asarray(D, dtype=float).reshape(-1, 1) / np.array([dx]).reshape(1, -1) ** 2
+    """The full right-hand side, for each species i:
+        du_i/dt = D_i / dx^2 * Laplacian(u_i) + f_i(u)."""
+    diffusion_rate = np.asarray(D, dtype=float) / (dx * dx)   # D_i / dx^2, one per species
 
     def rhs(C: np.ndarray) -> np.ndarray:
-        return D_over_dx2 * laplacian(C, boundary) + np.asarray(f(C, rates))
+        lap = laplacian(C, boundary)
+        reaction = np.asarray(f(C, rates))
+        out = np.empty(C.shape)
+        for i in range(C.shape[0]):
+            out[i] = diffusion_rate[i] * lap[i] + reaction[i]
+        return out
 
     return rhs
 

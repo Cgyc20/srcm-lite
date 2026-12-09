@@ -113,7 +113,7 @@ for name, (build, kw) in CASES.items():
     m = build(srcm_lite.SRCMModel)
     d = Domain(kw["L"], kw["K"], 1, m.boundary)
     engine = SSAEngine(d, m.species, np.array([m._D[s] for s in m.species]), m._reactions, m._rates)
-    X0 = m._field(kw["init_counts"], (kw["K"],), int, "init_counts")
+    X0 = m._per_species_array(kw["init_counts"], kw["K"], int, "init_counts")
     for seed in SEEDS:
         full, _ = build(srcm.SRCMModel).run(mode="ssa", seed=seed, progress=False, **kw)
         post = lite_ssa_post_event(engine, X0, kw["total_time"], kw["dt"], seed)
