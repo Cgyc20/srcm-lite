@@ -21,6 +21,7 @@ from __future__ import annotations
 from typing import List
 
 import numpy as np
+from tqdm.auto import tqdm
 
 from .domain import Domain
 from .reactions import Reaction
@@ -80,7 +81,7 @@ class SSAEngine:
                 val = rate * float(X[idx[0], k]) * float(X[idx[1], k]) * inv_h
             a[(n + j) * K + k] = val
 
-    def run(self, X0: np.ndarray, total_time: float, dt: float, seed: int):
+    def run(self, X0: np.ndarray, total_time: float, dt: float, seed: int, progress: bool = False):
         """Returns time (T,) and X (n_species, K, T)."""
         rng = np.random.default_rng(seed)
         n, K = self.n, self.d.K
@@ -95,6 +96,7 @@ class SSAEngine:
         for k in range(K):
             self._refresh(X, k)
 
+        bar = tqdm(total=n_steps - 1, desc="SSA", unit="step", disable=not progress)
         t = 0.0
         while t < total_time:
             a0 = float(self.a.sum())
@@ -106,6 +108,7 @@ class SSAEngine:
             last = min(int(t_next / dt), n_steps - 1)
             if last > recorded:
                 X_out[..., recorded + 1:last + 1] = X[..., None]
+                bar.update(last - recorded)
                 recorded = last
             t = t_next
 
@@ -126,4 +129,6 @@ class SSAEngine:
                 self._refresh(X, k)
 
         X_out[..., recorded + 1:] = X[..., None]  # nothing happened after the last event
+        bar.update(n_steps - 1 - recorded)
+        bar.close()
         return time, X_out

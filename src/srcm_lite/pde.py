@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import Callable, Dict
 
 import numpy as np
+from tqdm.auto import tqdm
 
 
 def laplacian(C: np.ndarray, boundary: str) -> np.ndarray:
@@ -64,12 +65,12 @@ def make_rhs(f, rates, D: np.ndarray, dx: float, boundary: str):
     return rhs
 
 
-def run_pde(rhs, v0: np.ndarray, n_steps: int, dt: float) -> np.ndarray:
+def run_pde(rhs, v0: np.ndarray, n_steps: int, dt: float, progress: bool = False) -> np.ndarray:
     """Pure PDE run: v0 of shape (n_species, n_pde); returns (n_species, n_pde, n_steps)."""
     out = np.zeros(v0.shape + (n_steps,))
     v = v0.astype(float).copy()
     out[..., 0] = v
-    for n in range(n_steps - 1):
+    for n in tqdm(range(n_steps - 1), desc="PDE", unit="step", disable=not progress):
         v = rk4_step(v, dt, rhs)
         out[..., n + 1] = v
     return out

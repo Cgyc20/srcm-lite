@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Union
 
 import numpy as np
+from tqdm.auto import tqdm
 
 from . import __version__
 from .cleanup import growing_species
@@ -148,8 +149,8 @@ class SRCMModel:
         if mode == "ssa":
             engine = SSAEngine(d, self.species, D, self._reactions, self._rates)
 
-            def one(sd):
-                time, X = engine.run(X0, total_time, dt, sd)
+            def one(sd, bar=False):
+                time, X = engine.run(X0, total_time, dt, sd, progress=bar)
                 return time, X, None, None
         else:
             if self._pde_fn is None:
@@ -161,23 +162,25 @@ class SRCMModel:
                 v_start = v0 + np.repeat(X0 / d.h, d.P, axis=1)
                 rhs = make_rhs(f, self._rates, D, d.dx, d.boundary)
                 n_steps = int(np.floor(total_time / dt)) + 1
-                v = run_pde(rhs, v_start, n_steps, dt)
+                v = run_pde(rhs, v_start, n_steps, dt, progress=progress)
                 res = Results(np.arange(n_steps) * dt, None, v, d, list(self.species), "pde",
                               "single", meta=meta)
                 return res, meta
             engine = self._hybrid_engine(d, D, f, X0, v0, meta)
 
-            def one(sd):
-                return engine.run(X0, v0, total_time, dt, sd)
+            def one(sd, bar=False):
+                return engine.run(X0, v0, total_time, dt, sd, progress=bar)
 
         if output == "single":
-            time, X, v, b = one(int(seed))
+            time, X, v, b = one(int(seed), bar=progress)
             res = Results(time, X, v, d, list(self.species), mode, "single", b, meta)
             return res, meta
 
         if repeats < 1:
             raise ValueError("repeats must be >= 1")
-        runs = _run_many(one, [int(seed) + r for r in range(repeats)], parallel, n_jobs, progress)
+        label = {"hybrid": "SRCM (hybrid)", "ssa": "SSA"}[mode]
+        runs = _run_many(one, [int(seed) + r for r in range(repeats)], parallel, n_jobs, progress,
+                         f"{label}, {repeats} runs" + (" in parallel" if parallel else ""))
         time = runs[0][0]
         if output == "mean":
             # summed in seed order, so a serial and a parallel run give the same numbers
@@ -278,14 +281,19 @@ class SRCMModel:
             )
 
 
-def _run_many(one, seeds, parallel: bool, n_jobs: int, progress: bool):
+def _run_many(one, seeds, parallel: bool, n_jobs: int, progress: bool, desc: str):
+    """Run one(seed) for every seed, in order, with a progress bar over the runs."""
+    bar = tqdm(total=len(seeds), desc=desc, unit="run", disable=not progress)
     if parallel:
         from joblib import Parallel, delayed
-        return Parallel(n_jobs=n_jobs)(delayed(one)(s) for s in seeds)
-    if progress:
-        try:
-            from tqdm.auto import tqdm
-            seeds = tqdm(seeds, unit="run")
-        except ImportError:
-            pass
-    return [one(s) for s in seeds]
+        out = []
+        for res in Parallel(n_jobs=n_jobs, return_as="generator")(delayed(one)(s) for s in seeds):
+            out.append(res)
+            bar.update()
+    else:
+        out = []
+        for s in seeds:
+            out.append(one(s))
+            bar.update()
+    bar.close()
+    return out

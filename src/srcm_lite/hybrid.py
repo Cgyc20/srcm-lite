@@ -32,6 +32,7 @@ from __future__ import annotations
 from typing import Callable, Dict, List
 
 import numpy as np
+from tqdm.auto import tqdm
 
 from .domain import Domain
 from .pde import make_rhs, rk4_step
@@ -72,7 +73,8 @@ class HybridEngine:
     # ------------------------------------------------------------------
     # The run: Gillespie, then RK4, then clean-up, every dt
     # ------------------------------------------------------------------
-    def run(self, X0: np.ndarray, v0: np.ndarray, total_time: float, dt: float, seed: int):
+    def run(self, X0: np.ndarray, v0: np.ndarray, total_time: float, dt: float, seed: int,
+            progress: bool = False):
         """X0: (n_species, K) particles; v0: (n_species, n_pde) density.
         Returns time (T,), X (n_species, K, T), v (n_species, n_pde, T), balance (n_species, K, T)."""
         rng = np.random.default_rng(seed)
@@ -87,7 +89,7 @@ class HybridEngine:
         b_out = np.zeros(X.shape + (n_steps,))
         X_out[..., 0], v_out[..., 0] = X, v
 
-        for n in range(n_steps - 1):
+        for n in tqdm(range(n_steps - 1), desc="SRCM (hybrid)", unit="step", disable=not progress):
             self._gillespie(X, v, time[n], time[n + 1], rng)    # 1. PDE frozen
             v = rk4_step(v, dt, self.rhs)                       # 2. PDE step
             self._clean_up_traces(X, v, rng)                     # 3. traces
