@@ -49,3 +49,14 @@ def test_save_and_load(tmp_path):
     back = load(res.save(tmp_path / "run.npz"))
     assert np.array_equal(back.ssa, res.ssa) and np.array_equal(back.pde, res.pde)
     assert back.meta["cleanup"] == meta["cleanup"]
+
+
+def test_animation_writes_a_gif(tmp_path):
+    from srcm_lite.animation import animate
+    m = (SRCMModel(["U"]).diffusion(U=0.1).conversion(threshold=[5, 10])
+         .pde(lambda U, r: (np.zeros_like(U),)))
+    kw = dict(L=10.0, K=10, total_time=1.0, dt=0.1, init_counts={"U": np.full(10, 8)})
+    hybrid, _ = m.run(mode="hybrid", **kw)
+    pde, _ = m.run(mode="pde", **kw)
+    out = animate(hybrid, tmp_path / "run.gif", pde=pde, fps=5)
+    assert out.exists() and out.stat().st_size > 0

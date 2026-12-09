@@ -13,6 +13,7 @@ from pathlib import Path
 import numpy as np
 
 from srcm_lite import SRCMModel
+from srcm_lite.animation import animate
 from srcm_lite.plotting import plot_snapshots, plot_total_mass, plot_wavespeed
 
 r, D, k = 2.0, 0.05, 0.05            # growth, diffusion, competition: capacity r/k = 40 per unit length
@@ -51,4 +52,5 @@ if __name__ == "__main__":
     plot_snapshots(hybrid, [0, 10, 20, 30], ssa=ssa, pde=pde).savefig(out / "snapshots.pdf")
     plot_wavespeed(runs, level=20.0, c_star=2 * np.sqrt(r * D)).savefig(out / "wavespeed.pdf")
     plot_total_mass(runs).savefig(out / "total_mass.pdf")
+    animate(hybrid, out / "fkpp.gif", ssa=ssa, pde=pde, step=4)
     print("saved to", out)

@@ -19,13 +19,49 @@ PAPER_STYLE = {
     "mathtext.fontset": "stix",
     "font.size": 11,
     "axes.labelsize": 12,
+    "axes.titlesize": 12,
     "legend.fontsize": 9,
+    "xtick.labelsize": 10.5,
+    "ytick.labelsize": 10.5,
+    "axes.linewidth": 0.8,
     "lines.linewidth": 1.6,
     "savefig.dpi": 300,
     "savefig.bbox": "tight",
 }
-COLOURS = ["navy", "darkorange", "seagreen", "purple"]
-LIGHT = ["lightskyblue", "peachpuff", "palegreen", "plum"]
+# per species: hybrid particles, pure SSA, PDE lines
+SPECIES_COLOURS = [
+    {"hs": "navy", "ps": "lightskyblue", "pde": "tab:blue"},
+    {"hs": "darkorange", "ps": "peachpuff", "pde": "tab:orange"},
+    {"hs": "seagreen", "ps": "palegreen", "pde": "tab:green"},
+    {"hs": "purple", "ps": "plum", "pde": "tab:purple"},
+]
+OUTLINE = "#111111"
+THRESHOLD_COLOUR = "#e6194B"
+TIME_BOX = dict(boxstyle="round,pad=0.32", facecolor="white", edgecolor="0.75", linewidth=0.6, alpha=0.85)
+LEGEND_STYLE = dict(fontsize=8.5, framealpha=0.9, edgecolor="0.8", handlelength=1.6,
+                    handletextpad=0.5, borderpad=0.4, labelspacing=0.35, loc="upper right")
+
+
+def style_axis(ax, L: float, y_max: float) -> None:
+    """Journal axis style: inward ticks on all sides, thin spines."""
+    import matplotlib.ticker as ticker
+    ax.set_xlim(0, L)
+    ax.set_ylim(0, y_max)
+    ax.xaxis.set_major_locator(ticker.MaxNLocator(6))
+    ax.yaxis.set_major_locator(ticker.MaxNLocator(5))
+    ax.tick_params(direction="in", top=True, right=True, length=3.5, width=0.8)
+    for spine in ax.spines.values():
+        spine.set_linewidth(0.8)
+
+
+def threshold_lines(ax, res: Results, species: str):
+    """The conversion thresholds Theta_cd, Theta_dc as horizontal lines (in density)."""
+    lines = []
+    for i, th in enumerate(sorted(res.meta.get("thresholds", {}).get(species, []))):
+        name = ["cd", "dc"][i % 2]
+        lines.append(ax.axhline(th / res.domain.h, color=THRESHOLD_COLOUR, ls=[":", "--"][i % 2],
+                                lw=1.2, zorder=1, label=rf"$\Theta_{{{name}}}$ = {th:g} particles"))
+    return lines
 
 
 def _frame(res: Results, t: float) -> int:
@@ -34,42 +70,47 @@ def _frame(res: Results, t: float) -> int:
 
 def plot_snapshots(hybrid: Results, times: Sequence[float], ssa: Optional[Results] = None,
                    pde: Optional[Results] = None, show_thresholds: bool = True):
-    """One row per species, one column per time. Bars: hybrid particles (dark),
-    pure SSA (light), outline: hybrid total. Lines: hybrid PDE (dashed), pure PDE (solid).
+    """One row per species, one column per time. Bars: hybrid particles (dark), pure SSA
+    (light); outline: hybrid total; dashed line: hybrid PDE; solid line: pure PDE.
     All as densities (per unit length)."""
     plt.rcParams.update(PAPER_STYLE)
     d = hybrid.domain
     xs = np.arange(d.K) * d.h
     n = hybrid.n_species
+    total = hybrid.density()
     fig, axes = plt.subplots(n, len(times), figsize=(4.4 * len(times), 3.8 * n),
                              sharey="row", squeeze=False)
-    total = hybrid.density()
-    thresholds = hybrid.meta.get("thresholds", {}) if show_thresholds else {}
     for s, name in enumerate(hybrid.species):
-        c = COLOURS[s % 4]
+        c = SPECIES_COLOURS[s % 4]
+        y_max = 1.08 * max(total[s].max(), hybrid.pde[s].max(),
+                           ssa.ssa[s].max() / d.h if ssa is not None else 0.0,
+                           pde.pde[s].max() if pde is not None else 0.0)
         for col, t in enumerate(times):
             ax, i = axes[s][col], _frame(hybrid, t)
             if ssa is not None:
                 ax.bar(xs, ssa.ssa[s, :, _frame(ssa, t)] / d.h, width=d.h, align="edge",
-                       color=LIGHT[s % 4], alpha=0.6, label="pure SSA")
-            ax.bar(xs, hybrid.ssa[s, :, i] / d.h, width=d.h, align="edge", color=c, alpha=0.65,
-                   label="hybrid: particles")
+                       color=c["ps"], alpha=0.45, edgecolor="none", zorder=2, label="Pure SSA")
+            ax.bar(xs, hybrid.ssa[s, :, i] / d.h, width=d.h, align="edge", color=c["hs"],
+                   alpha=0.65, edgecolor="none", zorder=2, label="Hybrid: SSA regime")
             ax.bar(xs, total[s, :, i], width=d.h, align="edge", facecolor="none",
-                   edgecolor="#111111", linewidth=1.0, label="hybrid: total")
-            ax.plot(d.x_cells, hybrid.pde[s, :, i], "--", color=c, label="hybrid: PDE")
+                   edgecolor=OUTLINE, linewidth=1.1, zorder=4, label="Hybrid total")
+            ax.plot(d.x_cells, hybrid.pde[s, :, i], color=c["pde"], ls="--", zorder=3,
+                    label="Hybrid: PDE regime")
             if pde is not None:
-                ax.plot(pde.domain.x_cells, pde.pde[s, :, _frame(pde, t)], color="grey",
-                        label="pure PDE")
-            for j, th in enumerate(thresholds.get(name, [])):
-                ax.axhline(th / d.h, color="#e6194B", ls=[":", "--"][j % 2], lw=1.0)
-            ax.text(0.03, 0.95, f"$t = {hybrid.time[i]:.3g}$", transform=ax.transAxes, va="top")
-            ax.set_xlim(0, d.L)
+                ax.plot(pde.domain.x_cells, pde.pde[s, :, _frame(pde, t)], color=c["pde"],
+                        zorder=3, label="Pure PDE")
+            if show_thresholds:
+                threshold_lines(ax, hybrid, name)
+            ax.text(0.03, 0.96, f"$t = {hybrid.time[i]:.3g}$", transform=ax.transAxes, va="top",
+                    fontsize=10.5, bbox=TIME_BOX, zorder=6)
+            style_axis(ax, d.L, y_max or 1.0)
             if s == n - 1:
                 ax.set_xlabel("$x$")
             if col == 0:
-                ax.set_ylabel(f"density of {name}")
-    axes[0][0].legend(loc="upper right")
-    fig.tight_layout()
+                ax.set_ylabel(f"Density of {name}")
+    handles, labels = axes[0][0].get_legend_handles_labels()
+    fig.tight_layout(rect=(0, 0.1, 1, 1))
+    fig.legend(handles, labels, loc="lower center", ncol=4, frameon=False)
     return fig
 
 
