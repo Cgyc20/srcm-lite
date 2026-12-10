@@ -1,6 +1,6 @@
 [project]
 name = "srcm-lite"
-version = "0.1.0"
+version = "0.1.1"
 description = "The Spatial Regime Conversion Method (SRCM) in 1D: hybrid stochastic-deterministic simulation of reaction-diffusion systems"
 readme = "README.md"
 license = "MIT"

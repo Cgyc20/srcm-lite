@@ -1,7 +1,7 @@
 """srcm-lite: the Spatial Regime Conversion Method (SRCM) in 1D, with the method's
 current settings (the conversion balance, the clean-up sweep over continuous sub-particle
 mass with first-moment splits, and the Jacobian rule)."""
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 from .analysis import (  # noqa: E402
     compute_hde_curves,

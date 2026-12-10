@@ -196,21 +196,36 @@ class SRCMModel:
                 """Only the last recorded time of the run, to save memory."""
                 time, X, v, balance = run_one(run_seed, show_progress)
                 return (time[-1], X[:, :, -1], None if v is None else v[:, :, -1], None)
-            runs = _run_many(run_one_final, seeds, parallel, n_jobs, progress, description)
+            runs = _each_run(run_one_final, seeds, parallel, n_jobs, progress, description)
         else:
-            runs = _run_many(run_one, seeds, parallel, n_jobs, progress, description)
+            runs = _each_run(run_one, seeds, parallel, n_jobs, progress, description)
+        is_ssa = mode == "ssa"
 
+        if output == "mean":
+            # A running sum, in seed order, as the runs arrive: only one run is held at a time
+            # (keeping them all ran a 1000-run SI ensemble out of memory). Summing in seed order
+            # gives exactly srcm's numbers, serial or parallel.
+            X_sum = v_sum = balance_sum = None
+            for time, X_r, v_r, balance_r in runs:
+                if X_sum is None:
+                    X_sum = X_r.astype(float)
+                    v_sum = None if is_ssa else v_r.astype(float)
+                    balance_sum = None if is_ssa else balance_r.astype(float)
+                else:
+                    X_sum += X_r
+                    if not is_ssa:
+                        v_sum += v_r
+                        balance_sum += balance_r
+            X = X_sum / repeats
+            v = None if is_ssa else v_sum / repeats
+            balance = None if is_ssa else balance_sum / repeats
+            return SimulationResults(time, X, v, domain, species, "mean", balance), meta
+
+        runs = list(runs)                                        # final and trajectories keep every run
         time = runs[0][0]
         X_runs = [run[1] for run in runs]
         v_runs = [run[2] for run in runs]                        # None for the pure SSA
         balance_runs = [run[3] for run in runs]                  # None for the pure SSA
-        is_ssa = mode == "ssa"
-
-        if output == "mean":
-            X = _mean(X_runs)
-            v = None if is_ssa else _mean(v_runs)
-            balance = None if is_ssa else _mean(balance_runs)
-            return SimulationResults(time, X, v, domain, species, "mean", balance), meta
 
         if output == "final":
             final_X = np.stack(X_runs)                             # (R, n_species, K)
@@ -374,29 +389,20 @@ def threshold_pairs(threshold: Any, species: List[str]):
     return theta_cd, theta_dc
 
 
-def _mean(arrays: List[np.ndarray]) -> np.ndarray:
-    """The mean of the runs' arrays, summed in seed order (so a serial and a parallel
-    ensemble give exactly the same numbers)."""
-    total = arrays[0].astype(float)
-    for array in arrays[1:]:
-        total += array
-    return total / len(arrays)
-
-
-def _run_many(run_one, seeds: List[int], parallel: bool, n_jobs: int, progress: bool,
-              description: str) -> list:
-    """run_one(seed) for every seed, results in seed order, with a progress bar over the runs."""
+def _each_run(run_one, seeds: List[int], parallel: bool, n_jobs: int, progress: bool,
+              description: str):
+    """Yield run_one(seed) for every seed, in seed order, with a progress bar over the runs.
+    A generator, so a caller that averages never holds more than one run."""
     bar = tqdm(total=len(seeds), desc=description, unit="run", disable=not progress)
-    results = []
     if parallel:
         from joblib import Parallel, delayed
         jobs = [delayed(run_one)(seed) for seed in seeds]
         for result in Parallel(n_jobs=n_jobs, return_as="generator")(jobs):
-            results.append(result)
             bar.update()
+            yield result
     else:
         for seed in seeds:
-            results.append(run_one(seed))
+            result = run_one(seed)
             bar.update()
+            yield result
     bar.close()
-    return results
